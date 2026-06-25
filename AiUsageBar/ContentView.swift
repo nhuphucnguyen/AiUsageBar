@@ -1,24 +1,571 @@
-//
-//  ContentView.swift
-//  AiUsageBar
-//
-//  Created by Phuc Ngu on 25/6/26.
-//
-
 import SwiftUI
+import AppKit
 
-struct ContentView: View {
-    var body: some View {
-        VStack {
-            Image(systemName: "globe")
-                .imageScale(.large)
-                .foregroundStyle(.tint)
-            Text("Hello, world!")
-        }
-        .padding()
+// MARK: - Color extension
+
+extension Color {
+    init(hex: String) {
+        let h = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        var int: UInt64 = 0
+        Scanner(string: h).scanHexInt64(&int)
+        self.init(
+            red:   Double((int >> 16) & 0xFF) / 255,
+            green: Double((int >> 8)  & 0xFF) / 255,
+            blue:  Double(int         & 0xFF) / 255
+        )
     }
 }
 
-#Preview {
-    ContentView()
+// MARK: - Theme
+
+struct AiTheme {
+    let dark: Bool
+    var popBg:      Color { dark ? Color(hex: "1C1C1F") : Color(hex: "FAF9F7") }
+    var cardBg:     Color { dark ? Color(hex: "29292D") : Color.white }
+    var cardBorder: Color { dark ? Color.white.opacity(0.07) : Color.black.opacity(0.06) }
+    var divider:    Color { dark ? Color.white.opacity(0.08) : Color.black.opacity(0.07) }
+    var text:       Color { dark ? Color(hex: "F3F1EC") : Color(hex: "1C1B19") }
+    var textDim:    Color { dark ? Color(hex: "9D9A93") : Color(hex: "76746E") }
+    var textFaint:  Color { dark ? Color(hex: "6F6C66") : Color(hex: "A7A39B") }
+    var track:      Color { dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08) }
+    var chip:       Color { dark ? Color.white.opacity(0.06) : Color.black.opacity(0.035) }
+    var chipHover:  Color { dark ? Color.white.opacity(0.12) : Color.black.opacity(0.07) }
+    var accent:     Color { Color(hex: "C96442") }
+}
+
+// MARK: - Usage color by percentage
+
+private func usageColor(pct: Int) -> Color {
+    if pct >= 90 { return Color(hex: "DB5A48") }
+    if pct >= 70 { return Color(hex: "D89A3C") }
+    return Color(hex: "4FA67E")
+}
+
+// MARK: - Ring view
+
+struct RingView: View {
+    let pct: Int
+    let theme: AiTheme
+
+    var body: some View {
+        let fraction = min(max(Double(pct), 0), 100) / 100.0
+        ZStack {
+            Circle()
+                .stroke(theme.track, lineWidth: 4)
+            if fraction > 0 {
+                Circle()
+                    .trim(from: 0, to: fraction)
+                    .stroke(usageColor(pct: pct),
+                            style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            Text("\(pct)%")
+                .font(.system(size: 10, weight: .bold))
+                .monospacedDigit()
+                .foregroundColor(theme.text)
+        }
+        .frame(width: 44, height: 44)
+    }
+}
+
+// MARK: - Ring placeholder (loading state)
+
+private struct RingPlaceholder: View {
+    let theme: AiTheme
+    var body: some View {
+        ZStack {
+            Circle().stroke(theme.track, lineWidth: 4)
+            Text("–")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(theme.textFaint)
+        }
+        .frame(width: 44, height: 44)
+    }
+}
+
+// MARK: - Claude avatar
+
+struct ClaudeAvatarView: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 9)
+                .fill(Color(hex: "C96442"))
+                .frame(width: 30, height: 30)
+            Canvas { ctx, size in
+                let cx = size.width / 2
+                let cy = size.height / 2
+                let r: CGFloat = 5.8
+                for angleDeg in [0.0, 90.0, 45.0, 135.0] {
+                    let rad = angleDeg * .pi / 180
+                    var p = Path()
+                    p.move(to:    CGPoint(x: cx - cos(rad) * r, y: cy - sin(rad) * r))
+                    p.addLine(to: CGPoint(x: cx + cos(rad) * r, y: cy + sin(rad) * r))
+                    ctx.stroke(p, with: .color(.white),
+                               style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                }
+            }
+            .frame(width: 30, height: 30)
+        }
+    }
+}
+
+// MARK: - Pasteable NSTextView for cookie input
+
+private class PasteableNSTextView: NSTextView {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.contains(.command) {
+            switch event.charactersIgnoringModifiers {
+            case "v": paste(nil); return true
+            case "c": copy(nil); return true
+            case "x": cut(nil); return true
+            case "a": selectAll(nil); return true
+            default: break
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+struct PasteableTextField: NSViewRepresentable {
+    @Binding var text: String
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        let tv = PasteableNSTextView()
+        tv.isEditable = true
+        tv.isSelectable = true
+        tv.font = NSFont.systemFont(ofSize: 11)
+        tv.textColor = .labelColor
+        tv.backgroundColor = .textBackgroundColor
+        tv.drawsBackground = true
+        tv.isRichText = false
+        tv.delegate = context.coordinator
+        tv.textContainerInset = NSSize(width: 6, height: 6)
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isHorizontallyResizable = false
+        tv.isVerticallyResizable = true
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.widthTracksTextView = true
+        scroll.documentView = tv
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.borderType = .bezelBorder
+        return scroll
+    }
+
+    func updateNSView(_ nsView: NSScrollView, context: Context) {
+        guard let tv = nsView.documentView as? PasteableNSTextView else { return }
+        if tv.string != text { tv.string = text }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: PasteableTextField
+        init(_ parent: PasteableTextField) { self.parent = parent }
+        func textDidChange(_ notification: Notification) {
+            guard let tv = notification.object as? NSTextView else { return }
+            parent.text = tv.string
+        }
+    }
+}
+
+// MARK: - Button styles
+
+struct ChipButtonStyle: ButtonStyle {
+    let theme: AiTheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundColor(theme.text)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(configuration.isPressed ? theme.chipHover : theme.chip)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(theme.cardBorder, lineWidth: 1)
+                    )
+            )
+    }
+}
+
+struct IconChipButtonStyle: ButtonStyle {
+    let theme: AiTheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundColor(configuration.isPressed ? theme.text : theme.textDim)
+            .frame(width: 34, height: 34)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(configuration.isPressed ? theme.chipHover : theme.chip)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(theme.cardBorder, lineWidth: 1)
+                    )
+            )
+    }
+}
+
+// MARK: - Account row
+
+struct AccountRowView: View {
+    @ObservedObject var account: AccountUsage
+    @ObservedObject var manager: UsageManager
+    let theme: AiTheme
+    var onEditCookie: () -> Void
+
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Main row
+            HStack(spacing: 12) {
+                ClaudeAvatarView()
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(account.displayName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(theme.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    HStack(spacing: 4) {
+                        Text("Claude")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(theme.textFaint)
+                        if account.isLoading {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.7)
+                        }
+                        if let err = account.error {
+                            Text("· \(err)")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundColor(Color(hex: "DB5A48"))
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if account.hasFetched {
+                    RingView(pct: account.sessionPct, theme: theme)
+                    RingView(pct: account.weeklyPct, theme: theme)
+                } else {
+                    RingPlaceholder(theme: theme)
+                    RingPlaceholder(theme: theme)
+                }
+
+                Button(action: {
+                    withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+                }) {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(theme.textFaint)
+                        .rotationEffect(.degrees(expanded ? 180 : 0))
+                        .animation(.easeInOut(duration: 0.22), value: expanded)
+                }
+                .buttonStyle(.borderless)
+                .frame(width: 26)
+            }
+
+            // Expanded detail card
+            if expanded && account.hasFetched {
+                detailCard
+                    .padding(.top, 13)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .contextMenu {
+            Button("Refresh") { account.fetch() }
+            Button("Update Cookie") { onEditCookie() }
+            Divider()
+            Button("Remove", role: .destructive) { manager.removeAccount(id: account.id) }
+        }
+    }
+
+    private var detailCard: some View {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+            detailCell(label: "5H RESETS IN",    value: timeUntil(account.sessionResetsAt))
+            detailCell(label: "WEEKLY RESETS",   value: weeklyDate(account.weeklyResetsAt))
+            detailCell(label: "SESSION USAGE",   value: "\(account.sessionPct)%")
+            detailCell(label: "WEEKLY USAGE",    value: "\(account.weeklyPct)%")
+        }
+        .padding(13)
+        .background(theme.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 13))
+        .overlay(RoundedRectangle(cornerRadius: 13).stroke(theme.cardBorder, lineWidth: 1))
+    }
+
+    private func detailCell(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.system(size: 9.5, weight: .semibold))
+                .tracking(0.7)
+                .foregroundColor(theme.textFaint)
+                .textCase(.uppercase)
+            Text(value)
+                .font(.system(size: 13, weight: .semibold))
+                .monospacedDigit()
+                .foregroundColor(theme.text)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func timeUntil(_ date: Date?) -> String {
+        guard let date else { return "—" }
+        let secs = Int(date.timeIntervalSinceNow)
+        if secs <= 0 { return "now" }
+        let h = secs / 3600
+        let m = (secs % 3600) / 60
+        return h > 0 ? "\(h)h \(m)m" : "\(m)m"
+    }
+
+    private func weeklyDate(_ date: Date?) -> String {
+        guard let date else { return "—" }
+        let f = DateFormatter()
+        f.dateFormat = "EEE HH:mm"
+        return f.string(from: date)
+    }
+}
+
+// MARK: - Cookie editor
+
+struct CookieEditorView: View {
+    @Binding var text: String
+    let isUpdate: Bool
+    let theme: AiTheme
+    var onSave: () -> Void
+    var onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(isUpdate ? "Update session cookie" : "Add a Claude account")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(theme.text)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("1. Log in at claude.ai")
+                Text("2. Open DevTools (⌘⌥I) → Network tab")
+                Text("3. Refresh the page, click the 'usage' request")
+                Text("4. Copy the full Cookie header value")
+            }
+            .font(.system(size: 10.5))
+            .foregroundColor(theme.textFaint)
+
+            PasteableTextField(text: $text)
+                .frame(height: 56)
+                .cornerRadius(6)
+
+            HStack(spacing: 8) {
+                Button(isUpdate ? "Update & Fetch" : "Save & Fetch") { onSave() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color(hex: "C96442"))
+                    .controlSize(.small)
+                Button("Cancel") { onCancel() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
+        .padding(12)
+        .background(theme.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 13))
+        .overlay(RoundedRectangle(cornerRadius: 13).stroke(theme.cardBorder, lineWidth: 1))
+    }
+}
+
+// MARK: - Relative time helper
+
+private func relativeTime(_ date: Date) -> String {
+    let elapsed = Int(Date().timeIntervalSince(date))
+    if elapsed < 5  { return "just now" }
+    if elapsed < 60 { return "\(elapsed)s ago" }
+    if elapsed < 3600 {
+        let m = elapsed / 60
+        return "\(m) min\(m == 1 ? "" : "s") ago"
+    }
+    let h = elapsed / 3600
+    return "\(h) hour\(h == 1 ? "" : "s") ago"
+}
+
+// MARK: - Main popover view
+
+private let popoverWidth: CGFloat = 408
+
+struct UsagePopoverView: View {
+    @ObservedObject var manager: UsageManager
+    var maxHeight: CGFloat?
+
+    @Environment(\.colorScheme) var colorScheme
+    @State private var editTarget: UUID? = nil
+    @State private var cookieEditorVisible = false
+    @State private var cookieText = ""
+
+    private var theme: AiTheme { AiTheme(dark: colorScheme == .dark) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                headerRow
+                accountList
+                footerSection
+            }
+            .padding(18)
+            .frame(width: popoverWidth, alignment: .leading)
+        }
+        .frame(width: popoverWidth)
+        .frame(maxHeight: maxHeight ?? 680)
+        .background(theme.popBg)
+    }
+
+    // MARK: Header
+
+    private var headerRow: some View {
+        HStack(alignment: .center) {
+            Text("AI Usage")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(theme.text)
+            Spacer()
+            HStack(spacing: 14) {
+                Text("5H")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .tracking(0.85)
+                    .foregroundColor(theme.textFaint)
+                    .frame(width: 44, alignment: .center)
+                Text("WEEK")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .tracking(0.85)
+                    .foregroundColor(theme.textFaint)
+                    .frame(width: 44, alignment: .center)
+                Spacer().frame(width: 26)
+            }
+        }
+        .padding(.bottom, 6)
+    }
+
+    // MARK: Account list
+
+    @ViewBuilder
+    private var accountList: some View {
+        if manager.accounts.isEmpty {
+            emptyState
+        } else {
+            ForEach(manager.accounts) { account in
+                Rectangle()
+                    .fill(theme.divider)
+                    .frame(height: 1)
+                AccountRowView(
+                    account: account,
+                    manager: manager,
+                    theme: theme,
+                    onEditCookie: {
+                        editTarget = account.id
+                        cookieText = ""
+                        cookieEditorVisible = true
+                    }
+                )
+                .padding(.vertical, 13)
+            }
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 8) {
+            Text("No accounts yet")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(theme.textDim)
+            Text("Add a Claude account below to start tracking usage")
+                .font(.system(size: 11))
+                .foregroundColor(theme.textFaint)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
+    }
+
+    // MARK: Footer
+
+    private var footerSection: some View {
+        VStack(spacing: 13) {
+            Rectangle()
+                .fill(theme.divider)
+                .frame(height: 1)
+                .padding(.top, 4)
+
+            HStack {
+                Text("Updated \(relativeTime(manager.lastUpdated))")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(theme.textFaint)
+                Spacer()
+            }
+
+            HStack(spacing: 8) {
+                Button(action: {
+                    editTarget = nil
+                    cookieText = ""
+                    withAnimation { cookieEditorVisible.toggle() }
+                }) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Add account")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                }
+                .buttonStyle(ChipButtonStyle(theme: theme))
+
+                Spacer()
+
+                Button(action: { manager.fetchAll() }) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .buttonStyle(IconChipButtonStyle(theme: theme))
+
+                Button(action: openSettings) {
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 13))
+                }
+                .buttonStyle(IconChipButtonStyle(theme: theme))
+            }
+
+            if cookieEditorVisible {
+                CookieEditorView(
+                    text: $cookieText,
+                    isUpdate: editTarget != nil,
+                    theme: theme,
+                    onSave: saveCookie,
+                    onCancel: dismissEditor
+                )
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+    }
+
+    // MARK: Actions
+
+    private func saveCookie() {
+        let c = cookieText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !c.isEmpty else { return }
+        if let target = editTarget {
+            manager.updateCookie(id: target, cookie: c)
+        } else {
+            manager.addAccount(cookie: c)
+        }
+        dismissEditor()
+    }
+
+    private func dismissEditor() {
+        withAnimation { cookieEditorVisible = false }
+        cookieText = ""
+        editTarget = nil
+    }
+
+    private func openSettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:")!)
+    }
 }
