@@ -44,27 +44,53 @@ private func usageColor(pct: Int) -> Color {
 // MARK: - Ring view
 
 struct RingView: View {
-    let pct: Int
+    let usedPct: Int
+    let resetsAt: Date?
+    let isWeekly: Bool
     let theme: AiTheme
 
+    private var remainPct: Int { max(0, 100 - usedPct) }
+
     var body: some View {
-        let fraction = min(max(Double(pct), 0), 100) / 100.0
+        let fraction = Double(remainPct) / 100.0
         ZStack {
             Circle()
-                .stroke(theme.track, lineWidth: 4)
+                .stroke(theme.track, lineWidth: 5)
             if fraction > 0 {
                 Circle()
                     .trim(from: 0, to: fraction)
-                    .stroke(usageColor(pct: pct),
-                            style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .stroke(usageColor(pct: usedPct),
+                            style: StrokeStyle(lineWidth: 5, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
-            Text("\(pct)%")
-                .font(.system(size: 10, weight: .bold))
-                .monospacedDigit()
-                .foregroundColor(theme.text)
+            VStack(spacing: 2) {
+                Text("\(remainPct)%")
+                    .font(.system(size: 13, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundColor(theme.text)
+                    .lineLimit(1)
+                Text(timeLabel)
+                    .font(.system(size: 8, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundColor(theme.textFaint)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
         }
-        .frame(width: 44, height: 44)
+        .frame(width: 60, height: 60)
+    }
+
+    private var timeLabel: String {
+        guard let date = resetsAt else { return "–" }
+        let mins = max(0, Int(date.timeIntervalSinceNow) / 60)
+        if isWeekly && mins >= 300 {
+            let d = mins / 1440
+            let h = (mins % 1440) / 60
+            return "\(d)d \(h)h"
+        }
+        let h = mins / 60
+        let m = mins % 60
+        return h > 0 ? "\(h)h \(String(format: "%02d", m))m" : "\(m)m"
     }
 }
 
@@ -74,12 +100,9 @@ private struct RingPlaceholder: View {
     let theme: AiTheme
     var body: some View {
         ZStack {
-            Circle().stroke(theme.track, lineWidth: 4)
-            Text("–")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(theme.textFaint)
+            Circle().stroke(theme.track, lineWidth: 5)
         }
-        .frame(width: 44, height: 44)
+        .frame(width: 60, height: 60)
     }
 }
 
@@ -293,8 +316,10 @@ struct AccountRowView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 if account.hasFetched {
-                    RingView(pct: account.sessionPct, theme: theme)
-                    RingView(pct: account.weeklyPct, theme: theme)
+                    RingView(usedPct: account.sessionPct, resetsAt: account.sessionResetsAt,
+                             isWeekly: false, theme: theme)
+                    RingView(usedPct: account.weeklyPct, resetsAt: account.weeklyResetsAt,
+                             isWeekly: true, theme: theme)
                 } else {
                     RingPlaceholder(theme: theme)
                     RingPlaceholder(theme: theme)
@@ -310,7 +335,7 @@ struct AccountRowView: View {
                         .animation(.easeInOut(duration: 0.22), value: expanded)
                 }
                 .buttonStyle(.borderless)
-                .frame(width: 26)
+                .frame(width: 18)
             }
 
             // Expanded detail card
@@ -338,15 +363,31 @@ struct AccountRowView: View {
 
     private var detailCard: some View {
         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-            detailCell(label: "5H RESETS IN",  value: timeUntil(account.sessionResetsAt))
-            detailCell(label: "WEEKLY RESETS", value: weeklyDate(account.weeklyResetsAt))
-            detailCell(label: "SESSION",       value: "\(account.sessionPct)%")
-            detailCell(label: "WEEKLY",        value: "\(account.weeklyPct)%")
+            detailCell(label: "5H RESETS AT",    value: resetTimeLabel(account.sessionResetsAt, style: .timeOnly))
+            detailCell(label: "WEEKLY RESETS AT", value: resetTimeLabel(account.weeklyResetsAt,  style: .dayAndTime))
+            detailCell(label: "SESSION USED",    value: "\(account.sessionPct)%")
+            detailCell(label: "WEEKLY USED",     value: "\(account.weeklyPct)%")
         }
         .padding(13)
         .background(theme.cardBg)
         .clipShape(RoundedRectangle(cornerRadius: 13))
         .overlay(RoundedRectangle(cornerRadius: 13).stroke(theme.cardBorder, lineWidth: 1))
+    }
+
+    private enum ResetStyle { case timeOnly, dayAndTime }
+
+    private func resetTimeLabel(_ date: Date?, style: ResetStyle) -> String {
+        guard let date else { return "—" }
+        let cal = Calendar.current
+        let tf = DateFormatter()
+        tf.dateFormat = "h:mm a"
+        let timeStr = tf.string(from: date)
+        if style == .timeOnly { return timeStr }
+        if cal.isDateInToday(date)    { return "Today \(timeStr)" }
+        if cal.isDateInTomorrow(date) { return "Tomorrow \(timeStr)" }
+        let df = DateFormatter()
+        df.dateFormat = "EEE"
+        return "\(df.string(from: date)) \(timeStr)"
     }
 
     private func detailCell(label: String, value: String) -> some View {
@@ -362,22 +403,6 @@ struct AccountRowView: View {
                 .foregroundColor(theme.text)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func timeUntil(_ date: Date?) -> String {
-        guard let date else { return "—" }
-        let secs = Int(date.timeIntervalSinceNow)
-        if secs <= 0 { return "now" }
-        let h = secs / 3600
-        let m = (secs % 3600) / 60
-        return h > 0 ? "\(h)h \(m)m" : "\(m)m"
-    }
-
-    private func weeklyDate(_ date: Date?) -> String {
-        guard let date else { return "—" }
-        let f = DateFormatter()
-        f.dateFormat = "EEE HH:mm"
-        return f.string(from: date)
     }
 }
 
@@ -518,13 +543,13 @@ struct UsagePopoverView: View {
                     .font(.system(size: 8.5, weight: .bold))
                     .tracking(0.85)
                     .foregroundColor(theme.textFaint)
-                    .frame(width: 44, alignment: .center)
+                    .frame(width: 60, alignment: .center)
                 Text("WEEK")
                     .font(.system(size: 8.5, weight: .bold))
                     .tracking(0.85)
                     .foregroundColor(theme.textFaint)
-                    .frame(width: 44, alignment: .center)
-                Spacer().frame(width: 26)
+                    .frame(width: 60, alignment: .center)
+                Spacer().frame(width: 18)
             }
         }
         .padding(.bottom, 6)
