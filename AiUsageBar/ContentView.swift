@@ -83,7 +83,7 @@ private struct RingPlaceholder: View {
     }
 }
 
-// MARK: - Claude avatar
+// MARK: - Provider avatars
 
 struct ClaudeAvatarView: View {
     var body: some View {
@@ -105,6 +105,46 @@ struct ClaudeAvatarView: View {
                 }
             }
             .frame(width: 30, height: 30)
+        }
+    }
+}
+
+struct OpenAIAvatarView: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 9)
+                .fill(Color(hex: "0E0E0D"))
+                .frame(width: 30, height: 30)
+            // Hexagon outline + filled center circle (OpenAI logo style)
+            Canvas { ctx, size in
+                let cx = size.width / 2
+                let cy = size.height / 2
+                let r: CGFloat = 6.2
+                // Hexagon
+                var hex = Path()
+                for i in 0..<6 {
+                    let a = Double(i) * .pi / 3 - .pi / 6
+                    let pt = CGPoint(x: cx + cos(a) * r, y: cy + sin(a) * r)
+                    i == 0 ? hex.move(to: pt) : hex.addLine(to: pt)
+                }
+                hex.closeSubpath()
+                ctx.stroke(hex, with: .color(.white),
+                           style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
+                // Center filled circle
+                let dot = Path(ellipseIn: CGRect(x: cx - 2.2, y: cy - 2.2, width: 4.4, height: 4.4))
+                ctx.fill(dot, with: .color(.white))
+            }
+            .frame(width: 30, height: 30)
+        }
+    }
+}
+
+struct ProviderAvatarView: View {
+    let provider: Provider
+    var body: some View {
+        switch provider {
+        case .claude: ClaudeAvatarView()
+        case .openai: OpenAIAvatarView()
         }
     }
 }
@@ -225,7 +265,7 @@ struct AccountRowView: View {
         VStack(spacing: 0) {
             // Main row
             HStack(spacing: 12) {
-                ClaudeAvatarView()
+                ProviderAvatarView(provider: account.provider)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(account.displayName)
@@ -234,7 +274,7 @@ struct AccountRowView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     HStack(spacing: 4) {
-                        Text("Claude")
+                        Text(providerSubtitle)
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundColor(theme.textFaint)
                         if account.isLoading {
@@ -288,12 +328,20 @@ struct AccountRowView: View {
         }
     }
 
+    private var providerSubtitle: String {
+        var parts = [account.provider.displayName]
+        if let plan = account.plan, !plan.isEmpty {
+            parts.append(plan.capitalized)
+        }
+        return parts.joined(separator: " · ")
+    }
+
     private var detailCard: some View {
         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-            detailCell(label: "5H RESETS IN",    value: timeUntil(account.sessionResetsAt))
-            detailCell(label: "WEEKLY RESETS",   value: weeklyDate(account.weeklyResetsAt))
-            detailCell(label: "SESSION USAGE",   value: "\(account.sessionPct)%")
-            detailCell(label: "WEEKLY USAGE",    value: "\(account.weeklyPct)%")
+            detailCell(label: "5H RESETS IN",  value: timeUntil(account.sessionResetsAt))
+            detailCell(label: "WEEKLY RESETS", value: weeklyDate(account.weeklyResetsAt))
+            detailCell(label: "SESSION",       value: "\(account.sessionPct)%")
+            detailCell(label: "WEEKLY",        value: "\(account.weeklyPct)%")
         }
         .padding(13)
         .background(theme.cardBg)
@@ -333,10 +381,11 @@ struct AccountRowView: View {
     }
 }
 
-// MARK: - Cookie editor
+// MARK: - Account editor
 
-struct CookieEditorView: View {
+struct AccountEditorView: View {
     @Binding var text: String
+    @Binding var selectedProvider: Provider
     let isUpdate: Bool
     let theme: AiTheme
     var onSave: () -> Void
@@ -344,18 +393,28 @@ struct CookieEditorView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(isUpdate ? "Update session cookie" : "Add a Claude account")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(theme.text)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text("1. Log in at claude.ai")
-                Text("2. Open DevTools (⌘⌥I) → Network tab")
-                Text("3. Refresh the page, click the 'usage' request")
-                Text("4. Copy the full Cookie header value")
+            HStack {
+                Text(isUpdate ? "Update credential" : "Add an account")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(theme.text)
+                Spacer()
+                // Provider picker (only shown when adding, not updating)
+                if !isUpdate {
+                    Picker("", selection: $selectedProvider) {
+                        Text("Claude").tag(Provider.claude)
+                        Text("ChatGPT").tag(Provider.openai)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 140)
+                    .onChange(of: selectedProvider) { _ in text = "" }
+                }
             }
-            .font(.system(size: 10.5))
-            .foregroundColor(theme.textFaint)
+
+            if selectedProvider == .claude {
+                claudeInstructions
+            } else {
+                openaiInstructions
+            }
 
             PasteableTextField(text: $text)
                 .frame(height: 56)
@@ -364,7 +423,7 @@ struct CookieEditorView: View {
             HStack(spacing: 8) {
                 Button(isUpdate ? "Update & Fetch" : "Save & Fetch") { onSave() }
                     .buttonStyle(.borderedProminent)
-                    .tint(Color(hex: "C96442"))
+                    .tint(selectedProvider == .claude ? Color(hex: "C96442") : Color(hex: "10A37F"))
                     .controlSize(.small)
                 Button("Cancel") { onCancel() }
                     .buttonStyle(.bordered)
@@ -375,6 +434,29 @@ struct CookieEditorView: View {
         .background(theme.cardBg)
         .clipShape(RoundedRectangle(cornerRadius: 13))
         .overlay(RoundedRectangle(cornerRadius: 13).stroke(theme.cardBorder, lineWidth: 1))
+    }
+
+    private var claudeInstructions: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("1. Log in at claude.ai")
+            Text("2. Open DevTools (⌘⌥I) → Network tab")
+            Text("3. Refresh the page, click the 'usage' request")
+            Text("4. Copy the full Cookie header value")
+        }
+        .font(.system(size: 10.5))
+        .foregroundColor(theme.textFaint)
+    }
+
+    private var openaiInstructions: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("1. Log in at chatgpt.com")
+            Text("2. Open DevTools (⌘⌥I) → Network tab")
+            Text("3. Refresh the page, click any request")
+            Text("4. Copy the Authorization header value")
+            Text("   (starts with \"eyJ...\" — paste without \"Bearer \")")
+        }
+        .font(.system(size: 10.5))
+        .foregroundColor(theme.textFaint)
     }
 }
 
@@ -402,8 +484,9 @@ struct UsagePopoverView: View {
 
     @Environment(\.colorScheme) var colorScheme
     @State private var editTarget: UUID? = nil
-    @State private var cookieEditorVisible = false
-    @State private var cookieText = ""
+    @State private var editorVisible = false
+    @State private var credentialText = ""
+    @State private var selectedProvider: Provider = .claude
 
     private var theme: AiTheme { AiTheme(dark: colorScheme == .dark) }
 
@@ -464,8 +547,9 @@ struct UsagePopoverView: View {
                     theme: theme,
                     onEditCookie: {
                         editTarget = account.id
-                        cookieText = ""
-                        cookieEditorVisible = true
+                        selectedProvider = account.provider
+                        credentialText = ""
+                        editorVisible = true
                     }
                 )
                 .padding(.vertical, 13)
@@ -506,8 +590,9 @@ struct UsagePopoverView: View {
             HStack(spacing: 8) {
                 Button(action: {
                     editTarget = nil
-                    cookieText = ""
-                    withAnimation { cookieEditorVisible.toggle() }
+                    credentialText = ""
+                    selectedProvider = .claude
+                    withAnimation { editorVisible.toggle() }
                 }) {
                     HStack(spacing: 6) {
                         Image(systemName: "plus")
@@ -533,12 +618,13 @@ struct UsagePopoverView: View {
                 .buttonStyle(IconChipButtonStyle(theme: theme))
             }
 
-            if cookieEditorVisible {
-                CookieEditorView(
-                    text: $cookieText,
+            if editorVisible {
+                AccountEditorView(
+                    text: $credentialText,
+                    selectedProvider: $selectedProvider,
                     isUpdate: editTarget != nil,
                     theme: theme,
-                    onSave: saveCookie,
+                    onSave: saveCredential,
                     onCancel: dismissEditor
                 )
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -548,20 +634,20 @@ struct UsagePopoverView: View {
 
     // MARK: Actions
 
-    private func saveCookie() {
-        let c = cookieText.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func saveCredential() {
+        let c = credentialText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !c.isEmpty else { return }
         if let target = editTarget {
-            manager.updateCookie(id: target, cookie: c)
+            manager.updateCredential(id: target, credential: c)
         } else {
-            manager.addAccount(cookie: c)
+            manager.addAccount(provider: selectedProvider, credential: c)
         }
         dismissEditor()
     }
 
     private func dismissEditor() {
-        withAnimation { cookieEditorVisible = false }
-        cookieText = ""
+        withAnimation { editorVisible = false }
+        credentialText = ""
         editTarget = nil
     }
 

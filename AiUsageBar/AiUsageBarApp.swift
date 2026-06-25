@@ -137,18 +137,72 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+// MARK: - Provider
+
+enum Provider: String, Codable {
+    case claude = "claude"
+    case openai = "openai"
+
+    var displayName: String {
+        switch self {
+        case .claude: return "Claude"
+        case .openai: return "ChatGPT"
+        }
+    }
+
+    var credentialLabel: String {
+        switch self {
+        case .claude: return "Session Cookie"
+        case .openai: return "Bearer Token"
+        }
+    }
+}
+
 // MARK: - Data models
 
 private struct StoredAccount: Codable {
     let id: UUID
-    let cookie: String
+    let credential: String
     let email: String?
+    let provider: Provider
+
+    init(id: UUID, credential: String, email: String?, provider: Provider) {
+        self.id = id; self.credential = credential; self.email = email; self.provider = provider
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, credential, email, provider
+        case cookieLegacy = "cookie"
+    }
+
+    // Backward-compat: old records used "cookie" key and had no "provider"
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        if let v = try? c.decode(String.self, forKey: .credential) {
+            credential = v
+        } else {
+            credential = try c.decode(String.self, forKey: .cookieLegacy)
+        }
+        email    = try? c.decode(String.self, forKey: .email)
+        provider = (try? c.decode(Provider.self, forKey: .provider)) ?? .claude
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id,         forKey: .id)
+        try c.encode(credential, forKey: .credential)
+        try c.encodeIfPresent(email, forKey: .email)
+        try c.encode(provider,   forKey: .provider)
+    }
 }
 
 class AccountUsage: ObservableObject, Identifiable {
     let id: UUID
-    @Published var cookie: String
+    let provider: Provider
+    @Published var credential: String
     @Published var email: String?
+    @Published var plan: String?
     @Published var sessionPct: Int = 0
     @Published var weeklyPct: Int = 0
     @Published var sessionResetsAt: Date?
@@ -159,20 +213,30 @@ class AccountUsage: ObservableObject, Identifiable {
 
     var onUpdated: (() -> Void)?
 
-    init(id: UUID = UUID(), cookie: String, email: String? = nil) {
+    init(id: UUID = UUID(), provider: Provider, credential: String, email: String? = nil) {
         self.id = id
-        self.cookie = cookie
+        self.provider = provider
+        self.credential = credential
         self.email = email
     }
 
-    var displayName: String { email ?? "Claude account" }
+    var displayName: String { email ?? "\(provider.displayName) account" }
 
     func fetch() {
-        guard !cookie.isEmpty else {
-            DispatchQueue.main.async { self.error = "Cookie not set" }
+        guard !credential.isEmpty else {
+            DispatchQueue.main.async { self.error = "\(self.provider.credentialLabel) not set" }
             return
         }
         DispatchQueue.main.async { self.isLoading = true; self.error = nil }
+        switch provider {
+        case .claude: fetchClaude()
+        case .openai: fetchOpenAI()
+        }
+    }
+
+    // MARK: Claude fetch
+
+    private func fetchClaude() {
         fetchBootstrap { orgId, email in
             if let email { DispatchQueue.main.async { self.email = email } }
             guard let org = orgId ?? self.orgFromCookie() else {
@@ -183,12 +247,12 @@ class AccountUsage: ObservableObject, Identifiable {
                 }
                 return
             }
-            self.fetchUsage(org: org)
+            self.fetchClaudeUsage(org: org)
         }
     }
 
     private func orgFromCookie() -> String? {
-        cookie.components(separatedBy: ";")
+        credential.components(separatedBy: ";")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .first { $0.hasPrefix("lastActiveOrg=") }?
             .replacingOccurrences(of: "lastActiveOrg=", with: "")
@@ -197,7 +261,7 @@ class AccountUsage: ObservableObject, Identifiable {
     private func fetchBootstrap(completion: @escaping (String?, String?) -> Void) {
         guard let url = URL(string: "https://claude.ai/api/bootstrap") else { return completion(nil, nil) }
         var req = URLRequest(url: url)
-        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        req.setValue(credential, forHTTPHeaderField: "Cookie")
         req.setValue("*/*", forHTTPHeaderField: "Accept")
         URLSession.shared.dataTask(with: req) { data, _, _ in
             guard let data,
@@ -207,10 +271,10 @@ class AccountUsage: ObservableObject, Identifiable {
         }.resume()
     }
 
-    private func fetchUsage(org: String) {
+    private func fetchClaudeUsage(org: String) {
         guard let url = URL(string: "https://claude.ai/api/organizations/\(org)/usage") else { return }
         var req = URLRequest(url: url)
-        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        req.setValue(credential, forHTTPHeaderField: "Cookie")
         req.setValue("*/*", forHTTPHeaderField: "Accept")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("https://claude.ai", forHTTPHeaderField: "Origin")
@@ -228,7 +292,7 @@ class AccountUsage: ObservableObject, Identifiable {
                 if http.statusCode == 401 || http.statusCode == 403 {
                     self.error = "Cookie expired — update it"
                 } else if http.statusCode == 200, let data {
-                    self.parse(data)
+                    self.parseClaude(data)
                 } else {
                     self.error = "HTTP \(http.statusCode)"
                 }
@@ -237,7 +301,7 @@ class AccountUsage: ObservableObject, Identifiable {
         }.resume()
     }
 
-    private func parse(_ data: Data) {
+    private func parseClaude(_ data: Data) {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             error = "Invalid JSON"; return
         }
@@ -251,6 +315,59 @@ class AccountUsage: ObservableObject, Identifiable {
         if let sevenDay = json["seven_day"] as? [String: Any] {
             weeklyPct = Int((sevenDay["utilization"] as? Double) ?? 0)
             weeklyResetsAt = (sevenDay["resets_at"] as? String).flatMap { iso.date(from: $0) }
+        }
+        hasFetched = true
+        error = nil
+    }
+
+    // MARK: OpenAI fetch
+
+    private func fetchOpenAI() {
+        guard let url = URL(string: "https://chatgpt.com/backend-api/wham/usage") else { return }
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization")
+        req.setValue("*/*", forHTTPHeaderField: "Accept")
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isLoading = false
+                if error != nil { self.error = "Network error"; self.onUpdated?(); return }
+                guard let http = response as? HTTPURLResponse else {
+                    self.error = "Invalid response"; self.onUpdated?(); return
+                }
+                if http.statusCode == 401 || http.statusCode == 403 {
+                    self.error = "Token expired — update it"
+                } else if http.statusCode == 200, let data {
+                    self.parseOpenAI(data)
+                } else {
+                    self.error = "HTTP \(http.statusCode)"
+                }
+                self.onUpdated?()
+            }
+        }.resume()
+    }
+
+    private func parseOpenAI(_ data: Data) {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            error = "Invalid JSON"; return
+        }
+        if let emailVal = json["email"] as? String { email = emailVal }
+        if let planVal  = json["plan_type"] as? String { plan = planVal }
+
+        if let rateLimit = json["rate_limit"] as? [String: Any] {
+            if let primary = rateLimit["primary_window"] as? [String: Any] {
+                sessionPct = primary["used_percent"] as? Int ?? 0
+                if let ts = primary["reset_at"] as? Int {
+                    sessionResetsAt = Date(timeIntervalSince1970: TimeInterval(ts))
+                }
+            }
+            if let secondary = rateLimit["secondary_window"] as? [String: Any] {
+                weeklyPct = secondary["used_percent"] as? Int ?? 0
+                if let ts = secondary["reset_at"] as? Int {
+                    weeklyResetsAt = Date(timeIntervalSince1970: TimeInterval(ts))
+                }
+            }
         }
         hasFetched = true
         error = nil
@@ -270,16 +387,16 @@ class UsageManager: ObservableObject {
 
     var maxSessionPct: Int { accounts.map { $0.sessionPct }.max() ?? 0 }
 
-    func addAccount(cookie: String) {
-        let a = makeAccount(id: UUID(), cookie: cookie, email: nil)
+    func addAccount(provider: Provider, credential: String) {
+        let a = makeAccount(id: UUID(), provider: provider, credential: credential, email: nil)
         accounts.append(a)
         save()
         a.fetch()
     }
 
-    func updateCookie(id: UUID, cookie: String) {
+    func updateCredential(id: UUID, credential: String) {
         guard let a = accounts.first(where: { $0.id == id }) else { return }
-        a.cookie = cookie
+        a.credential = credential
         a.error = nil
         save()
         a.fetch()
@@ -296,8 +413,8 @@ class UsageManager: ObservableObject {
         accounts.forEach { $0.fetch() }
     }
 
-    private func makeAccount(id: UUID, cookie: String, email: String?) -> AccountUsage {
-        let a = AccountUsage(id: id, cookie: cookie, email: email)
+    private func makeAccount(id: UUID, provider: Provider, credential: String, email: String?) -> AccountUsage {
+        let a = AccountUsage(id: id, provider: provider, credential: credential, email: email)
         a.onUpdated = { [weak self] in
             guard let self else { return }
             self.lastUpdated = Date()
@@ -314,11 +431,15 @@ class UsageManager: ObservableObject {
     private func load() {
         guard let data = UserDefaults.standard.data(forKey: "ai_usage_bar_accounts"),
               let stored = try? JSONDecoder().decode([StoredAccount].self, from: data) else { return }
-        accounts = stored.map { makeAccount(id: $0.id, cookie: $0.cookie, email: $0.email) }
+        accounts = stored.map {
+            makeAccount(id: $0.id, provider: $0.provider, credential: $0.credential, email: $0.email)
+        }
     }
 
     private func save() {
-        let stored = accounts.map { StoredAccount(id: $0.id, cookie: $0.cookie, email: $0.email) }
+        let stored = accounts.map {
+            StoredAccount(id: $0.id, credential: $0.credential, email: $0.email, provider: $0.provider)
+        }
         if let data = try? JSONEncoder().encode(stored) {
             UserDefaults.standard.set(data, forKey: "ai_usage_bar_accounts")
         }
