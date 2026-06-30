@@ -38,3 +38,12 @@ Two source files contain the entire app:
 ## Tests
 
 `AiUsageBarTests/` and `AiUsageBarUITests/` contain only default Xcode stubs — no real tests exist.
+
+
+<claude-mem-context>
+# Memory Context
+
+# [AiUsageBar] recent context, 2026-06-30 1:36pm GMT+8
+
+No previous sessions found.
+</claude-mem-context>
