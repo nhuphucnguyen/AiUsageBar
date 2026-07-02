@@ -501,7 +501,7 @@ private func relativeTime(_ date: Date) -> String {
 
 // MARK: - Main popover view
 
-private let popoverWidth: CGFloat = 408
+let popoverWidth: CGFloat = 408
 
 struct UsagePopoverView: View {
     @ObservedObject var manager: UsageManager

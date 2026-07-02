@@ -22,6 +22,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var usageManager: UsageManager!
     var eventMonitor: Any?
     private let popoverScreenMargin: CGFloat = 12
+    private var currentPopoverMaxHeight: CGFloat?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -72,8 +73,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func openPopover() {
         guard let button = statusItem.button else { return }
         let maxH = maximumPopoverHeight(relativeTo: button)
+        currentPopoverMaxHeight = maxH
         popover.contentViewController = makePopoverController(maxHeight: maxH)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        DispatchQueue.main.async { [weak self] in
+            self?.syncPopoverWidth()
+        }
         eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             self?.closePopover()
         }
@@ -81,6 +86,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func closePopover() {
         popover.performClose(nil)
+        currentPopoverMaxHeight = nil
         if let monitor = eventMonitor {
             NSEvent.removeMonitor(monitor)
             eventMonitor = nil
@@ -99,6 +105,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let btnInScreen = window.convertToScreen(button.convert(button.bounds, to: nil))
         let available = btnInScreen.minY - visible.minY
         return max(320, min(visible.height, available) - popoverScreenMargin)
+    }
+
+    func syncPopoverWidth() {
+        guard let controller = popover.contentViewController else { return }
+        let windowHeight = controller.view.window?.contentLayoutRect.height ?? popover.contentSize.height
+        let heightLimit = currentPopoverMaxHeight ?? max(320, windowHeight)
+        let height = min(heightLimit, max(320, windowHeight))
+        let size = NSSize(width: popoverWidth, height: height)
+        controller.preferredContentSize = size
+        popover.contentSize = size
+        controller.view.window?.setContentSize(size)
     }
 
     func updateStatusIcon(percentage: Int) {
@@ -420,6 +437,9 @@ class UsageManager: ObservableObject {
             self.lastUpdated = Date()
             self.save()
             self.updateBar()
+            if self.delegate?.popover.isShown == true {
+                self.delegate?.syncPopoverWidth()
+            }
         }
         return a
     }
