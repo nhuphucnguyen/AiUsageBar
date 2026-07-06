@@ -280,9 +280,10 @@ struct AccountRowView: View {
     @ObservedObject var account: AccountUsage
     @ObservedObject var manager: UsageManager
     let theme: AiTheme
-    var onEditCookie: () -> Void
+    var onEditCredential: () -> Void
 
     @State private var expanded = false
+    @State private var showingDeleteConfirmation = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -311,6 +312,12 @@ struct AccountRowView: View {
                                 .foregroundColor(Color(hex: "DB5A48"))
                                 .lineLimit(1)
                         }
+                        if needsCredentialUpdate {
+                            Button("Update") { onEditCredential() }
+                                .buttonStyle(.borderless)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(theme.accent)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -324,6 +331,8 @@ struct AccountRowView: View {
                     RingPlaceholder(theme: theme)
                     RingPlaceholder(theme: theme)
                 }
+
+                accountMenu
 
                 Button(action: {
                     withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
@@ -345,12 +354,58 @@ struct AccountRowView: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .confirmationDialog("Delete account?", isPresented: $showingDeleteConfirmation, titleVisibility: .visible) {
+            Button("Delete Account", role: .destructive) {
+                manager.removeAccount(id: account.id)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This removes \(account.displayName) from AI Usage Bar.")
+        }
         .contextMenu {
             Button("Refresh") { account.fetch() }
-            Button("Update Cookie") { onEditCookie() }
+            Button(updateCredentialTitle) { onEditCredential() }
             Divider()
-            Button("Remove", role: .destructive) { manager.removeAccount(id: account.id) }
+            Button("Delete Account", role: .destructive) { showingDeleteConfirmation = true }
         }
+    }
+
+    private var accountMenu: some View {
+        Menu {
+            Button("Refresh") { account.fetch() }
+            Button(updateCredentialTitle) { onEditCredential() }
+            Divider()
+            Button("Delete Account", role: .destructive) {
+                showingDeleteConfirmation = true
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(theme.textDim)
+                .frame(width: 30, height: 30)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(theme.chip)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(theme.cardBorder, lineWidth: 1)
+                        )
+                )
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+    }
+
+    private var updateCredentialTitle: String {
+        "Update \(account.provider.credentialLabel)"
+    }
+
+    private var needsCredentialUpdate: Bool {
+        guard let error = account.error?.lowercased() else { return false }
+        return error.contains("expired")
+            || error.contains("not set")
+            || error.contains("resolve org")
     }
 
     private var providerSubtitle: String {
@@ -419,7 +474,7 @@ struct AccountEditorView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(isUpdate ? "Update credential" : "Add an account")
+                Text(isUpdate ? "Update \(selectedProvider.credentialLabel)" : "Add an account")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(theme.text)
                 Spacer()
@@ -478,7 +533,7 @@ struct AccountEditorView: View {
             Text("2. Open DevTools (⌘⌥I) → Network tab")
             Text("3. Refresh the page, click any request")
             Text("4. Copy the Authorization header value")
-            Text("   (starts with \"eyJ...\" — paste without \"Bearer \")")
+            Text("   (raw JWT or full \"Bearer ...\" value both work)")
         }
         .font(.system(size: 10.5))
         .foregroundColor(theme.textFaint)
@@ -549,7 +604,7 @@ struct UsagePopoverView: View {
                     .tracking(0.85)
                     .foregroundColor(theme.textFaint)
                     .frame(width: 60, alignment: .center)
-                Spacer().frame(width: 18)
+                Spacer().frame(width: 72)
             }
         }
         .padding(.bottom, 6)
@@ -570,7 +625,7 @@ struct UsagePopoverView: View {
                     account: account,
                     manager: manager,
                     theme: theme,
-                    onEditCookie: {
+                    onEditCredential: {
                         editTarget = account.id
                         selectedProvider = account.provider
                         credentialText = ""
@@ -587,7 +642,7 @@ struct UsagePopoverView: View {
             Text("No accounts yet")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(theme.textDim)
-            Text("Add a Claude account below to start tracking usage")
+            Text("Add an account below to start tracking usage")
                 .font(.system(size: 11))
                 .foregroundColor(theme.textFaint)
                 .multilineTextAlignment(.center)

@@ -342,7 +342,7 @@ class AccountUsage: ObservableObject, Identifiable {
     private func fetchOpenAI() {
         guard let url = URL(string: "https://chatgpt.com/backend-api/wham/usage") else { return }
         var req = URLRequest(url: url)
-        req.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization")
+        req.setValue(authorizationHeaderValue, forHTTPHeaderField: "Authorization")
         req.setValue("*/*", forHTTPHeaderField: "Accept")
 
         URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
@@ -389,6 +389,14 @@ class AccountUsage: ObservableObject, Identifiable {
         hasFetched = true
         error = nil
     }
+
+    private var authorizationHeaderValue: String {
+        let trimmed = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("bearer ") {
+            return trimmed
+        }
+        return "Bearer \(trimmed)"
+    }
 }
 
 class UsageManager: ObservableObject {
@@ -405,7 +413,9 @@ class UsageManager: ObservableObject {
     var maxSessionPct: Int { accounts.map { $0.sessionPct }.max() ?? 0 }
 
     func addAccount(provider: Provider, credential: String) {
-        let a = makeAccount(id: UUID(), provider: provider, credential: credential, email: nil)
+        let a = makeAccount(id: UUID(), provider: provider,
+                            credential: normalizedCredential(credential, for: provider),
+                            email: nil)
         accounts.append(a)
         save()
         a.fetch()
@@ -413,7 +423,7 @@ class UsageManager: ObservableObject {
 
     func updateCredential(id: UUID, credential: String) {
         guard let a = accounts.first(where: { $0.id == id }) else { return }
-        a.credential = credential
+        a.credential = normalizedCredential(credential, for: a.provider)
         a.error = nil
         save()
         a.fetch()
@@ -431,7 +441,9 @@ class UsageManager: ObservableObject {
     }
 
     private func makeAccount(id: UUID, provider: Provider, credential: String, email: String?) -> AccountUsage {
-        let a = AccountUsage(id: id, provider: provider, credential: credential, email: email)
+        let a = AccountUsage(id: id, provider: provider,
+                             credential: normalizedCredential(credential, for: provider),
+                             email: email)
         a.onUpdated = { [weak self] in
             guard let self else { return }
             self.lastUpdated = Date()
@@ -442,6 +454,14 @@ class UsageManager: ObservableObject {
             }
         }
         return a
+    }
+
+    private func normalizedCredential(_ credential: String, for provider: Provider) -> String {
+        let trimmed = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard provider == .openai, trimmed.lowercased().hasPrefix("bearer ") else {
+            return trimmed
+        }
+        return String(trimmed.dropFirst("Bearer ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func updateBar() {
