@@ -410,7 +410,12 @@ class UsageManager: ObservableObject {
         load()
     }
 
-    var maxSessionPct: Int { accounts.map { $0.sessionPct }.max() ?? 0 }
+    var statusSessionPct: Int {
+        let activeAccounts = accounts.filter { $0.sessionPct < 100 }
+        return (activeAccounts.isEmpty ? accounts : activeAccounts)
+            .map { $0.sessionPct }
+            .max() ?? 0
+    }
 
     func addAccount(provider: Provider, credential: String) {
         let a = makeAccount(id: UUID(), provider: provider,
@@ -465,7 +470,7 @@ class UsageManager: ObservableObject {
     }
 
     private func updateBar() {
-        delegate?.updateStatusIcon(percentage: maxSessionPct)
+        delegate?.updateStatusIcon(percentage: statusSessionPct)
     }
 
     private func load() {
