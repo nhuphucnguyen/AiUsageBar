@@ -106,6 +106,29 @@ private struct RingPlaceholder: View {
     }
 }
 
+private struct ResetCountView: View {
+    let count: Int?
+    let theme: AiTheme
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(theme.track, lineWidth: 5)
+            VStack(spacing: 1) {
+                Text(count.map(String.init) ?? "–")
+                    .font(.system(size: 15, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundColor(theme.text)
+                Text("RESETS")
+                    .font(.system(size: 7.5, weight: .semibold))
+                    .foregroundColor(theme.textFaint)
+            }
+        }
+        .frame(width: 60, height: 60)
+        .accessibilityLabel("Usage resets available")
+        .accessibilityValue(count.map(String.init) ?? "Unavailable")
+    }
+}
+
 // MARK: - Provider avatars
 
 struct ClaudeAvatarView: View {
@@ -323,10 +346,16 @@ struct AccountRowView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 if account.hasFetched {
-                    RingView(usedPct: account.sessionPct, resetsAt: account.sessionResetsAt,
-                             isWeekly: false, theme: theme)
-                    RingView(usedPct: account.weeklyPct, resetsAt: account.weeklyResetsAt,
-                             isWeekly: true, theme: theme)
+                    if account.provider == .openai {
+                        RingView(usedPct: account.weeklyPct, resetsAt: account.weeklyResetsAt,
+                                 isWeekly: true, theme: theme)
+                        ResetCountView(count: account.usageResetsAvailable, theme: theme)
+                    } else {
+                        RingView(usedPct: account.sessionPct, resetsAt: account.sessionResetsAt,
+                                 isWeekly: false, theme: theme)
+                        RingView(usedPct: account.weeklyPct, resetsAt: account.weeklyResetsAt,
+                                 isWeekly: true, theme: theme)
+                    }
                 } else {
                     RingPlaceholder(theme: theme)
                     RingPlaceholder(theme: theme)
@@ -418,10 +447,16 @@ struct AccountRowView: View {
 
     private var detailCard: some View {
         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-            detailCell(label: "5H RESETS AT",    value: resetTimeLabel(account.sessionResetsAt, style: .timeOnly))
-            detailCell(label: "WEEKLY RESETS AT", value: resetTimeLabel(account.weeklyResetsAt,  style: .dayAndTime))
-            detailCell(label: "SESSION USED",    value: "\(account.sessionPct)%")
-            detailCell(label: "WEEKLY USED",     value: "\(account.weeklyPct)%")
+            if account.provider == .openai {
+                detailCell(label: "WEEKLY RESETS AT", value: resetTimeLabel(account.weeklyResetsAt, style: .dayAndTime))
+                detailCell(label: "WEEKLY USED", value: "\(account.weeklyPct)%")
+                detailCell(label: "USAGE RESETS AVAILABLE", value: account.usageResetsAvailable.map(String.init) ?? "—")
+            } else {
+                detailCell(label: "5H RESETS AT", value: resetTimeLabel(account.sessionResetsAt, style: .timeOnly))
+                detailCell(label: "WEEKLY RESETS AT", value: resetTimeLabel(account.weeklyResetsAt, style: .dayAndTime))
+                detailCell(label: "SESSION USED", value: "\(account.sessionPct)%")
+                detailCell(label: "WEEKLY USED", value: "\(account.weeklyPct)%")
+            }
         }
         .padding(13)
         .background(theme.cardBg)

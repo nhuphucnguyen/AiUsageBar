@@ -225,6 +225,7 @@ class AccountUsage: ObservableObject, Identifiable {
     @Published var weeklyPct: Int = 0
     @Published var sessionResetsAt: Date?
     @Published var weeklyResetsAt: Date?
+    @Published var usageResetsAvailable: Int?
     @Published var isLoading = false
     @Published var error: String?
     @Published var hasFetched = false
@@ -239,6 +240,10 @@ class AccountUsage: ObservableObject, Identifiable {
     }
 
     var displayName: String { email ?? "\(provider.displayName) account" }
+
+    var primaryUsagePct: Int {
+        provider == .openai ? weeklyPct : sessionPct
+    }
 
     func fetch() {
         guard !credential.isEmpty else {
@@ -375,18 +380,19 @@ class AccountUsage: ObservableObject, Identifiable {
 
         if let rateLimit = json["rate_limit"] as? [String: Any] {
             if let primary = rateLimit["primary_window"] as? [String: Any] {
-                sessionPct = primary["used_percent"] as? Int ?? 0
-                if let ts = primary["reset_at"] as? Int {
-                    sessionResetsAt = Date(timeIntervalSince1970: TimeInterval(ts))
-                }
-            }
-            if let secondary = rateLimit["secondary_window"] as? [String: Any] {
-                weeklyPct = secondary["used_percent"] as? Int ?? 0
-                if let ts = secondary["reset_at"] as? Int {
-                    weeklyResetsAt = Date(timeIntervalSince1970: TimeInterval(ts))
+                weeklyPct = (primary["used_percent"] as? NSNumber)?.intValue ?? 0
+                if let ts = primary["reset_at"] as? NSNumber {
+                    weeklyResetsAt = Date(timeIntervalSince1970: ts.doubleValue)
                 }
             }
         }
+        if let resetCredits = json["rate_limit_reset_credits"] as? [String: Any] {
+            usageResetsAvailable = (resetCredits["available_count"] as? NSNumber)?.intValue
+        } else {
+            usageResetsAvailable = nil
+        }
+        sessionPct = 0
+        sessionResetsAt = nil
         hasFetched = true
         error = nil
     }
@@ -413,9 +419,9 @@ class UsageManager: ObservableObject {
 
     var statusRemainingPct: Int {
         guard !accounts.isEmpty else { return 0 }
-        let activeAccounts = accounts.filter { $0.sessionPct < 100 }
+        let activeAccounts = accounts.filter { $0.primaryUsagePct < 100 }
         let usedPct = (activeAccounts.isEmpty ? accounts : activeAccounts)
-            .map { $0.sessionPct }
+            .map { $0.primaryUsagePct }
             .max() ?? 0
         return max(0, 100 - usedPct)
     }
