@@ -27,7 +27,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            updateStatusIcon(percentage: 0)
+            updateStatusIcon(remainingPercentage: 0)
             button.action = #selector(handleClick)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.target = self
@@ -118,19 +118,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         controller.view.window?.setContentSize(size)
     }
 
-    func updateStatusIcon(percentage: Int) {
+    func updateStatusIcon(remainingPercentage: Int) {
         guard let button = statusItem.button else { return }
-        button.image = makeRingImage(percentage: percentage)
-        button.title = " \(percentage)%"
+        button.image = makeRingImage(remainingPercentage: remainingPercentage)
+        button.title = " \(remainingPercentage)%"
     }
 
-    private func makeRingImage(percentage: Int) -> NSImage {
+    private func makeRingImage(remainingPercentage: Int) -> NSImage {
         let size = NSSize(width: 16, height: 16)
         return NSImage(size: size, flipped: false) { bounds in
             let center = CGPoint(x: bounds.midX, y: bounds.midY)
             let radius: CGFloat = 6.0
             let lineWidth: CGFloat = 2.2
-            let pct = min(max(Double(percentage), 0), 100)
+            let remainingPct = min(max(Double(remainingPercentage), 0), 100)
+            let usedPct = 100 - remainingPct
 
             let track = NSBezierPath()
             track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
@@ -138,14 +139,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             NSColor.labelColor.withAlphaComponent(0.25).setStroke()
             track.stroke()
 
-            if pct > 0 {
-                let endAngle = 90.0 - (pct / 100.0) * 360.0
+            if remainingPct > 0 {
+                let endAngle = 90.0 - (remainingPct / 100.0) * 360.0
                 let arc = NSBezierPath()
                 arc.appendArc(withCenter: center, radius: radius,
                               startAngle: 90, endAngle: CGFloat(endAngle), clockwise: true)
                 arc.lineWidth = lineWidth
                 arc.lineCapStyle = .round
-                let color: NSColor = pct >= 90 ? .systemRed : (pct >= 70 ? .systemOrange : .systemGreen)
+                let color: NSColor = usedPct >= 90 ? .systemRed : (usedPct >= 70 ? .systemOrange : .systemGreen)
                 color.setStroke()
                 arc.stroke()
             }
@@ -410,11 +411,13 @@ class UsageManager: ObservableObject {
         load()
     }
 
-    var statusSessionPct: Int {
+    var statusRemainingPct: Int {
+        guard !accounts.isEmpty else { return 0 }
         let activeAccounts = accounts.filter { $0.sessionPct < 100 }
-        return (activeAccounts.isEmpty ? accounts : activeAccounts)
+        let usedPct = (activeAccounts.isEmpty ? accounts : activeAccounts)
             .map { $0.sessionPct }
             .max() ?? 0
+        return max(0, 100 - usedPct)
     }
 
     func addAccount(provider: Provider, credential: String) {
@@ -470,7 +473,7 @@ class UsageManager: ObservableObject {
     }
 
     private func updateBar() {
-        delegate?.updateStatusIcon(percentage: statusSessionPct)
+        delegate?.updateStatusIcon(remainingPercentage: statusRemainingPct)
     }
 
     private func load() {
