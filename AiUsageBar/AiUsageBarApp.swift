@@ -183,13 +183,15 @@ private struct StoredAccount: Codable {
     let credential: String
     let email: String?
     let provider: Provider
+    let includeInStatusBar: Bool
 
-    init(id: UUID, credential: String, email: String?, provider: Provider) {
+    init(id: UUID, credential: String, email: String?, provider: Provider, includeInStatusBar: Bool) {
         self.id = id; self.credential = credential; self.email = email; self.provider = provider
+        self.includeInStatusBar = includeInStatusBar
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, credential, email, provider
+        case id, credential, email, provider, includeInStatusBar
         case cookieLegacy = "cookie"
     }
 
@@ -204,6 +206,7 @@ private struct StoredAccount: Codable {
         }
         email    = try? c.decode(String.self, forKey: .email)
         provider = (try? c.decode(Provider.self, forKey: .provider)) ?? .claude
+        includeInStatusBar = (try? c.decode(Bool.self, forKey: .includeInStatusBar)) ?? true
     }
 
     func encode(to encoder: Encoder) throws {
@@ -212,6 +215,7 @@ private struct StoredAccount: Codable {
         try c.encode(credential, forKey: .credential)
         try c.encodeIfPresent(email, forKey: .email)
         try c.encode(provider,   forKey: .provider)
+        try c.encode(includeInStatusBar, forKey: .includeInStatusBar)
     }
 }
 
@@ -229,14 +233,19 @@ class AccountUsage: ObservableObject, Identifiable {
     @Published var isLoading = false
     @Published var error: String?
     @Published var hasFetched = false
+    /// When false the account is still fetched and listed in the popover,
+    /// but its usage is ignored by the status bar ring/percentage.
+    @Published var includeInStatusBar: Bool
 
     var onUpdated: (() -> Void)?
 
-    init(id: UUID = UUID(), provider: Provider, credential: String, email: String? = nil) {
+    init(id: UUID = UUID(), provider: Provider, credential: String, email: String? = nil,
+         includeInStatusBar: Bool = true) {
         self.id = id
         self.provider = provider
         self.credential = credential
         self.email = email
+        self.includeInStatusBar = includeInStatusBar
     }
 
     var displayName: String { email ?? "\(provider.displayName) account" }
@@ -418,9 +427,10 @@ class UsageManager: ObservableObject {
     }
 
     var statusRemainingPct: Int {
-        guard !accounts.isEmpty else { return 0 }
-        let activeAccounts = accounts.filter { $0.primaryUsagePct < 100 }
-        let usedPct = (activeAccounts.isEmpty ? accounts : activeAccounts)
+        let tracked = accounts.filter { $0.includeInStatusBar }
+        guard !tracked.isEmpty else { return 0 }
+        let activeAccounts = tracked.filter { $0.primaryUsagePct < 100 }
+        let usedPct = (activeAccounts.isEmpty ? tracked : activeAccounts)
             .map { $0.primaryUsagePct }
             .max() ?? 0
         return max(0, 100 - usedPct)
@@ -443,6 +453,13 @@ class UsageManager: ObservableObject {
         a.fetch()
     }
 
+    func setIncludeInStatusBar(id: UUID, include: Bool) {
+        guard let a = accounts.first(where: { $0.id == id }), a.includeInStatusBar != include else { return }
+        a.includeInStatusBar = include
+        save()
+        updateBar()
+    }
+
     func removeAccount(id: UUID) {
         accounts.removeAll { $0.id == id }
         save()
@@ -454,10 +471,12 @@ class UsageManager: ObservableObject {
         accounts.forEach { $0.fetch() }
     }
 
-    private func makeAccount(id: UUID, provider: Provider, credential: String, email: String?) -> AccountUsage {
+    private func makeAccount(id: UUID, provider: Provider, credential: String, email: String?,
+                             includeInStatusBar: Bool = true) -> AccountUsage {
         let a = AccountUsage(id: id, provider: provider,
                              credential: normalizedCredential(credential, for: provider),
-                             email: email)
+                             email: email,
+                             includeInStatusBar: includeInStatusBar)
         a.onUpdated = { [weak self] in
             guard let self else { return }
             self.lastUpdated = Date()
@@ -486,13 +505,15 @@ class UsageManager: ObservableObject {
         guard let data = UserDefaults.standard.data(forKey: "ai_usage_bar_accounts"),
               let stored = try? JSONDecoder().decode([StoredAccount].self, from: data) else { return }
         accounts = stored.map {
-            makeAccount(id: $0.id, provider: $0.provider, credential: $0.credential, email: $0.email)
+            makeAccount(id: $0.id, provider: $0.provider, credential: $0.credential, email: $0.email,
+                        includeInStatusBar: $0.includeInStatusBar)
         }
     }
 
     private func save() {
         let stored = accounts.map {
-            StoredAccount(id: $0.id, credential: $0.credential, email: $0.email, provider: $0.provider)
+            StoredAccount(id: $0.id, credential: $0.credential, email: $0.email, provider: $0.provider,
+                          includeInStatusBar: $0.includeInStatusBar)
         }
         if let data = try? JSONEncoder().encode(stored) {
             UserDefaults.standard.set(data, forKey: "ai_usage_bar_accounts")

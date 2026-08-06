@@ -315,11 +315,19 @@ struct AccountRowView: View {
                 ProviderAvatarView(provider: account.provider)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(account.displayName)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(theme.text)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    HStack(spacing: 5) {
+                        Text(account.displayName)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(theme.text)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if !account.includeInStatusBar {
+                            Image(systemName: "eye.slash")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(theme.textFaint)
+                                .help("Not counted in the menu bar")
+                        }
+                    }
                     HStack(spacing: 4) {
                         Text(providerSubtitle)
                             .font(.system(size: 10.5, weight: .medium))
@@ -391,22 +399,27 @@ struct AccountRowView: View {
         } message: {
             Text("This removes \(account.displayName) from AI Usage Bar.")
         }
-        .contextMenu {
-            Button("Refresh") { account.fetch() }
-            Button(updateCredentialTitle) { onEditCredential() }
-            Divider()
-            Button("Delete Account", role: .destructive) { showingDeleteConfirmation = true }
+        .contextMenu { menuItems }
+    }
+
+    @ViewBuilder
+    private var menuItems: some View {
+        Button("Refresh") { account.fetch() }
+        Button(updateCredentialTitle) { onEditCredential() }
+        Divider()
+        Toggle("Show in Menu Bar", isOn: Binding(
+            get: { account.includeInStatusBar },
+            set: { manager.setIncludeInStatusBar(id: account.id, include: $0) }
+        ))
+        Divider()
+        Button("Delete Account", role: .destructive) {
+            showingDeleteConfirmation = true
         }
     }
 
     private var accountMenu: some View {
         Menu {
-            Button("Refresh") { account.fetch() }
-            Button(updateCredentialTitle) { onEditCredential() }
-            Divider()
-            Button("Delete Account", role: .destructive) {
-                showingDeleteConfirmation = true
-            }
+            menuItems
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 14, weight: .semibold))
