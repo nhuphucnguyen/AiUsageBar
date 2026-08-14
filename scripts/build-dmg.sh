@@ -13,7 +13,7 @@ DERIVED_DATA="$BUILD_DIR/DerivedData"
 DMG_ROOT="$BUILD_DIR/dmgroot"
 DIST_DIR="$ROOT_DIR/dist"
 
-export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode-beta.app/Contents/Developer}"
 
 cd "$ROOT_DIR"
 
