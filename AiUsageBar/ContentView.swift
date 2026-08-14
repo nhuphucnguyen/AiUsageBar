@@ -185,12 +185,38 @@ struct OpenAIAvatarView: View {
     }
 }
 
+struct GLMAvatarView: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 9)
+                .fill(Color(hex: "2F6BFF"))
+                .frame(width: 30, height: 30)
+            // Stylised "Z" for z.ai
+            Canvas { ctx, size in
+                let cx = size.width / 2
+                let cy = size.height / 2
+                let w: CGFloat = 5.6
+                let h: CGFloat = 5.2
+                var z = Path()
+                z.move(to:    CGPoint(x: cx - w, y: cy - h))
+                z.addLine(to: CGPoint(x: cx + w, y: cy - h))
+                z.addLine(to: CGPoint(x: cx - w, y: cy + h))
+                z.addLine(to: CGPoint(x: cx + w, y: cy + h))
+                ctx.stroke(z, with: .color(.white),
+                           style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
+            }
+            .frame(width: 30, height: 30)
+        }
+    }
+}
+
 struct ProviderAvatarView: View {
     let provider: Provider
     var body: some View {
         switch provider {
         case .claude: ClaudeAvatarView()
         case .openai: OpenAIAvatarView()
+        case .glm:    GLMAvatarView()
         }
     }
 }
@@ -469,6 +495,10 @@ struct AccountRowView: View {
                 detailCell(label: "WEEKLY RESETS AT", value: resetTimeLabel(account.weeklyResetsAt, style: .dayAndTime))
                 detailCell(label: "SESSION USED", value: "\(account.sessionPct)%")
                 detailCell(label: "WEEKLY USED", value: "\(account.weeklyPct)%")
+                if account.provider == .glm, let total = account.toolCallsTotal {
+                    detailCell(label: "TOOL CALLS", value: "\(account.toolCallsUsed ?? 0) / \(total)")
+                    detailCell(label: "TOOLS RESET", value: resetTimeLabel(account.toolCallsResetsAt, style: .calendarDate))
+                }
             }
         }
         .padding(13)
@@ -477,11 +507,16 @@ struct AccountRowView: View {
         .overlay(RoundedRectangle(cornerRadius: 13).stroke(theme.cardBorder, lineWidth: 1))
     }
 
-    private enum ResetStyle { case timeOnly, dayAndTime }
+    private enum ResetStyle { case timeOnly, dayAndTime, calendarDate }
 
     private func resetTimeLabel(_ date: Date?, style: ResetStyle) -> String {
         guard let date else { return "—" }
         let cal = Calendar.current
+        if style == .calendarDate {
+            let df = DateFormatter()
+            df.dateFormat = "MMM d"
+            return df.string(from: date)
+        }
         let tf = DateFormatter()
         tf.dateFormat = "h:mm a"
         let timeStr = tf.string(from: date)
@@ -531,17 +566,18 @@ struct AccountEditorView: View {
                     Picker("", selection: $selectedProvider) {
                         Text("Claude").tag(Provider.claude)
                         Text("ChatGPT").tag(Provider.openai)
+                        Text("GLM").tag(Provider.glm)
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 140)
+                    .frame(width: 195)
                     .onChange(of: selectedProvider) { _ in text = "" }
                 }
             }
 
-            if selectedProvider == .claude {
-                claudeInstructions
-            } else {
-                openaiInstructions
+            switch selectedProvider {
+            case .claude: claudeInstructions
+            case .openai: openaiInstructions
+            case .glm:    glmInstructions
             }
 
             PasteableTextField(text: $text)
@@ -551,7 +587,7 @@ struct AccountEditorView: View {
             HStack(spacing: 8) {
                 Button(isUpdate ? "Update & Fetch" : "Save & Fetch") { onSave() }
                     .buttonStyle(.borderedProminent)
-                    .tint(selectedProvider == .claude ? Color(hex: "C96442") : Color(hex: "10A37F"))
+                    .tint(providerTint)
                     .controlSize(.small)
                 Button("Cancel") { onCancel() }
                     .buttonStyle(.bordered)
@@ -562,6 +598,14 @@ struct AccountEditorView: View {
         .background(theme.cardBg)
         .clipShape(RoundedRectangle(cornerRadius: 13))
         .overlay(RoundedRectangle(cornerRadius: 13).stroke(theme.cardBorder, lineWidth: 1))
+    }
+
+    private var providerTint: Color {
+        switch selectedProvider {
+        case .claude: return Color(hex: "C96442")
+        case .openai: return Color(hex: "10A37F")
+        case .glm:    return Color(hex: "2F6BFF")
+        }
     }
 
     private var claudeInstructions: some View {
@@ -580,6 +624,18 @@ struct AccountEditorView: View {
             Text("1. Log in at chatgpt.com")
             Text("2. Open DevTools (⌘⌥I) → Network tab")
             Text("3. Refresh the page, click any request")
+            Text("4. Copy the Authorization header value")
+            Text("   (raw JWT or full \"Bearer ...\" value both work)")
+        }
+        .font(.system(size: 10.5))
+        .foregroundColor(theme.textFaint)
+    }
+
+    private var glmInstructions: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("1. Log in at z.ai")
+            Text("2. Open the coding plan usage page")
+            Text("3. DevTools (⌘⌥I) → Network → click 'limit'")
             Text("4. Copy the Authorization header value")
             Text("   (raw JWT or full \"Bearer ...\" value both work)")
         }

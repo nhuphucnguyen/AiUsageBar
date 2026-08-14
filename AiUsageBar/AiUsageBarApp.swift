@@ -160,20 +160,25 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 enum Provider: String, Codable {
     case claude = "claude"
     case openai = "openai"
+    case glm    = "glm"
 
     var displayName: String {
         switch self {
         case .claude: return "Claude"
         case .openai: return "ChatGPT"
+        case .glm:    return "GLM"
         }
     }
 
     var credentialLabel: String {
         switch self {
         case .claude: return "Session Cookie"
-        case .openai: return "Bearer Token"
+        case .openai, .glm: return "Bearer Token"
         }
     }
+
+    /// Claude authenticates with a raw Cookie header; the others take a bearer JWT.
+    var usesBearerToken: Bool { self != .claude }
 }
 
 // MARK: - Data models
@@ -230,6 +235,10 @@ class AccountUsage: ObservableObject, Identifiable {
     @Published var sessionResetsAt: Date?
     @Published var weeklyResetsAt: Date?
     @Published var usageResetsAvailable: Int?
+    /// GLM only: separate monthly allowance for the search / web-reader / zread tools.
+    @Published var toolCallsUsed: Int?
+    @Published var toolCallsTotal: Int?
+    @Published var toolCallsResetsAt: Date?
     @Published var isLoading = false
     @Published var error: String?
     @Published var hasFetched = false
@@ -251,7 +260,10 @@ class AccountUsage: ObservableObject, Identifiable {
     var displayName: String { email ?? "\(provider.displayName) account" }
 
     var primaryUsagePct: Int {
-        provider == .openai ? weeklyPct : sessionPct
+        switch provider {
+        case .openai: return weeklyPct
+        case .claude, .glm: return sessionPct
+        }
     }
 
     func fetch() {
@@ -263,6 +275,7 @@ class AccountUsage: ObservableObject, Identifiable {
         switch provider {
         case .claude: fetchClaude()
         case .openai: fetchOpenAI()
+        case .glm:    fetchGLM()
         }
     }
 
@@ -406,6 +419,124 @@ class AccountUsage: ObservableObject, Identifiable {
         error = nil
     }
 
+    // MARK: GLM (z.ai) fetch
+
+    private func fetchGLM() {
+        // Derived purely from the credential, so recompute on every fetch in case it was swapped.
+        if let label = glmAccountLabel() {
+            DispatchQueue.main.async { self.email = label }
+        }
+        guard let url = URL(string: "https://api.z.ai/api/monitor/usage/quota/limit") else { return }
+        var req = URLRequest(url: url)
+        req.setValue(authorizationHeaderValue, forHTTPHeaderField: "Authorization")
+        req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        req.setValue("https://z.ai", forHTTPHeaderField: "Origin")
+        req.setValue("https://z.ai/", forHTTPHeaderField: "Referer")
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isLoading = false
+                if error != nil { self.error = "Network error"; self.onUpdated?(); return }
+                guard let http = response as? HTTPURLResponse else {
+                    self.error = "Invalid response"; self.onUpdated?(); return
+                }
+                if http.statusCode == 401 || http.statusCode == 403 {
+                    self.error = "Token expired — update it"
+                } else if http.statusCode == 200, let data {
+                    self.parseGLM(data)
+                } else {
+                    self.error = "HTTP \(http.statusCode)"
+                }
+                self.onUpdated?()
+            }
+        }.resume()
+    }
+
+    private func parseGLM(_ data: Data) {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            error = "Invalid JSON"; return
+        }
+        // z.ai answers HTTP 200 even when auth fails — the real status is in the envelope.
+        let code = (json["code"] as? NSNumber)?.intValue ?? 0
+        guard code == 200 else {
+            error = (code == 401 || code == 1001)
+                ? "Token expired — update it"
+                : (json["msg"] as? String ?? "Error \(code)")
+            return
+        }
+        guard let payload = json["data"] as? [String: Any] else { error = "Invalid response"; return }
+        if let level = payload["level"] as? String { plan = level }
+
+        let limits = (payload["limits"] as? [[String: Any]]) ?? []
+        // Shortest token window is the rolling session cap, longest is the weekly one.
+        let tokenWindows = limits
+            .filter { ($0["type"] as? String) == "TOKENS_LIMIT" }
+            .sorted { glmWindowSeconds($0) < glmWindowSeconds($1) }
+
+        sessionPct = 0; sessionResetsAt = nil
+        weeklyPct = 0;  weeklyResetsAt = nil
+        if let session = tokenWindows.first {
+            sessionPct = (session["percentage"] as? NSNumber)?.intValue ?? 0
+            sessionResetsAt = glmResetDate(session)
+        }
+        if tokenWindows.count > 1, let weekly = tokenWindows.last {
+            weeklyPct = (weekly["percentage"] as? NSNumber)?.intValue ?? 0
+            weeklyResetsAt = glmResetDate(weekly)
+        }
+
+        if let tools = limits.first(where: { ($0["type"] as? String) == "TIME_LIMIT" }) {
+            toolCallsTotal = (tools["usage"] as? NSNumber)?.intValue
+            toolCallsUsed = (tools["currentValue"] as? NSNumber)?.intValue
+            toolCallsResetsAt = glmResetDate(tools)
+        } else {
+            toolCallsTotal = nil; toolCallsUsed = nil; toolCallsResetsAt = nil
+        }
+
+        usageResetsAvailable = nil
+        hasFetched = true
+        error = nil
+    }
+
+    /// `limits[].unit` enumerates second, minute, hour, day, month, week (1...6).
+    private static let glmUnitSeconds: [Int: Double] = [
+        1: 1, 2: 60, 3: 3600, 4: 86_400, 5: 2_592_000, 6: 604_800
+    ]
+
+    private func glmWindowSeconds(_ limit: [String: Any]) -> Double {
+        let number = (limit["number"] as? NSNumber)?.doubleValue ?? 1
+        if let unit = (limit["unit"] as? NSNumber)?.intValue,
+           let seconds = Self.glmUnitSeconds[unit] {
+            return seconds * number
+        }
+        // Unknown unit: approximate the window by how far out the next reset is.
+        return glmResetDate(limit)?.timeIntervalSinceNow ?? .greatestFiniteMagnitude
+    }
+
+    private func glmResetDate(_ limit: [String: Any]) -> Date? {
+        guard let millis = (limit["nextResetTime"] as? NSNumber)?.doubleValue else { return nil }
+        return Date(timeIntervalSince1970: millis / 1000)
+    }
+
+    /// The z.ai response carries no email, so fall back to the JWT's user id to keep
+    /// multiple GLM accounts distinguishable in the popover.
+    private func glmAccountLabel() -> String? {
+        let parts = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: ".")
+        guard parts.count > 1,
+              let payload = Self.base64URLDecoded(parts[1]),
+              let json = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+              let userId = (json["user_id"] as? NSNumber)?.intValue else { return nil }
+        return "z.ai #\(userId)"
+    }
+
+    private static func base64URLDecoded(_ value: String) -> Data? {
+        var s = value.replacingOccurrences(of: "-", with: "+")
+                     .replacingOccurrences(of: "_", with: "/")
+        while s.count % 4 != 0 { s.append("=") }
+        return Data(base64Encoded: s)
+    }
+
     private var authorizationHeaderValue: String {
         let trimmed = credential.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.lowercased().hasPrefix("bearer ") {
@@ -491,7 +622,7 @@ class UsageManager: ObservableObject {
 
     private func normalizedCredential(_ credential: String, for provider: Provider) -> String {
         let trimmed = credential.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard provider == .openai, trimmed.lowercased().hasPrefix("bearer ") else {
+        guard provider.usesBearerToken, trimmed.lowercased().hasPrefix("bearer ") else {
             return trimmed
         }
         return String(trimmed.dropFirst("Bearer ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
