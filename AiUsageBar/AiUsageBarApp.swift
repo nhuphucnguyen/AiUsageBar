@@ -158,15 +158,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 // MARK: - Provider
 
 enum Provider: String, Codable {
-    case claude = "claude"
-    case openai = "openai"
-    case glm    = "glm"
+    case claude   = "claude"
+    case openai   = "openai"
+    case glm      = "glm"
+    case opencode = "opencode"
 
     var displayName: String {
         switch self {
-        case .claude: return "Claude"
-        case .openai: return "ChatGPT"
-        case .glm:    return "GLM"
+        case .claude:   return "Claude"
+        case .openai:   return "ChatGPT"
+        case .glm:      return "GLM"
+        case .opencode: return "OpenCode"
         }
     }
 
@@ -174,10 +176,11 @@ enum Provider: String, Codable {
         switch self {
         case .claude: return "Session Cookie"
         case .openai, .glm: return "Bearer Token"
+        case .opencode: return "OpenCode Login"
         }
     }
 
-    /// Claude authenticates with a raw Cookie header; the others take a bearer JWT.
+    /// Claude authenticates with a raw Cookie header; the others take a bearer token.
     var usesBearerToken: Bool { self != .claude }
 }
 
@@ -189,14 +192,21 @@ private struct StoredAccount: Codable {
     let email: String?
     let provider: Provider
     let includeInStatusBar: Bool
+    /// OpenCode only: rotating OAuth state.
+    let refreshToken: String?
+    let tokenExpiresAt: Date?
+    let orgID: String?
 
-    init(id: UUID, credential: String, email: String?, provider: Provider, includeInStatusBar: Bool) {
+    init(id: UUID, credential: String, email: String?, provider: Provider, includeInStatusBar: Bool,
+         refreshToken: String? = nil, tokenExpiresAt: Date? = nil, orgID: String? = nil) {
         self.id = id; self.credential = credential; self.email = email; self.provider = provider
         self.includeInStatusBar = includeInStatusBar
+        self.refreshToken = refreshToken; self.tokenExpiresAt = tokenExpiresAt; self.orgID = orgID
     }
 
     enum CodingKeys: String, CodingKey {
         case id, credential, email, provider, includeInStatusBar
+        case refreshToken, tokenExpiresAt, orgID
         case cookieLegacy = "cookie"
     }
 
@@ -212,6 +222,9 @@ private struct StoredAccount: Codable {
         email    = try? c.decode(String.self, forKey: .email)
         provider = (try? c.decode(Provider.self, forKey: .provider)) ?? .claude
         includeInStatusBar = (try? c.decode(Bool.self, forKey: .includeInStatusBar)) ?? true
+        refreshToken   = try? c.decodeIfPresent(String.self, forKey: .refreshToken)
+        tokenExpiresAt = try? c.decodeIfPresent(Date.self,   forKey: .tokenExpiresAt)
+        orgID          = try? c.decodeIfPresent(String.self, forKey: .orgID)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -221,6 +234,9 @@ private struct StoredAccount: Codable {
         try c.encodeIfPresent(email, forKey: .email)
         try c.encode(provider,   forKey: .provider)
         try c.encode(includeInStatusBar, forKey: .includeInStatusBar)
+        try c.encodeIfPresent(refreshToken,   forKey: .refreshToken)
+        try c.encodeIfPresent(tokenExpiresAt, forKey: .tokenExpiresAt)
+        try c.encodeIfPresent(orgID,          forKey: .orgID)
     }
 }
 
@@ -232,8 +248,10 @@ class AccountUsage: ObservableObject, Identifiable {
     @Published var plan: String?
     @Published var sessionPct: Int = 0
     @Published var weeklyPct: Int = 0
+    @Published var monthPct: Int = 0
     @Published var sessionResetsAt: Date?
     @Published var weeklyResetsAt: Date?
+    @Published var monthResetsAt: Date?
     @Published var usageResetsAvailable: Int?
     /// GLM only: separate monthly allowance for the search / web-reader / zread tools.
     @Published var toolCallsUsed: Int?
@@ -245,15 +263,23 @@ class AccountUsage: ObservableObject, Identifiable {
     /// When false the account is still fetched and listed in the popover,
     /// but its usage is ignored by the status bar ring/percentage.
     @Published var includeInStatusBar: Bool
+    /// OpenCode only: OAuth refresh state, persisted so the 30-day token can rotate.
+    var refreshToken: String?
+    var tokenExpiresAt: Date?
+    var orgID: String?
 
     var onUpdated: (() -> Void)?
 
     init(id: UUID = UUID(), provider: Provider, credential: String, email: String? = nil,
+         refreshToken: String? = nil, tokenExpiresAt: Date? = nil, orgID: String? = nil,
          includeInStatusBar: Bool = true) {
         self.id = id
         self.provider = provider
         self.credential = credential
         self.email = email
+        self.refreshToken = refreshToken
+        self.tokenExpiresAt = tokenExpiresAt
+        self.orgID = orgID
         self.includeInStatusBar = includeInStatusBar
     }
 
@@ -262,7 +288,7 @@ class AccountUsage: ObservableObject, Identifiable {
     var primaryUsagePct: Int {
         switch provider {
         case .openai: return weeklyPct
-        case .claude, .glm: return sessionPct
+        case .claude, .glm, .opencode: return sessionPct
         }
     }
 
@@ -273,9 +299,10 @@ class AccountUsage: ObservableObject, Identifiable {
         }
         DispatchQueue.main.async { self.isLoading = true; self.error = nil }
         switch provider {
-        case .claude: fetchClaude()
-        case .openai: fetchOpenAI()
-        case .glm:    fetchGLM()
+        case .claude:   fetchClaude()
+        case .openai:   fetchOpenAI()
+        case .glm:      fetchGLM()
+        case .opencode: fetchOpenCode()
         }
     }
 
@@ -537,6 +564,124 @@ class AccountUsage: ObservableObject, Identifiable {
         return Data(base64Encoded: s)
     }
 
+    // MARK: OpenCode (console) fetch
+
+    private func fetchOpenCode() {
+        // Access tokens last 30 days; refresh a day early so rotation happens
+        // while the app is running instead of after the token has gone stale.
+        if let expires = tokenExpiresAt, expires.timeIntervalSinceNow < 86_400,
+           let refresh = refreshToken, !refresh.isEmpty {
+            OpenCodeLogin.refresh(refresh) { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if case .success(let tokens) = result {
+                        self.credential = tokens.access
+                        self.refreshToken = tokens.refresh
+                        self.tokenExpiresAt = tokens.expiresAt
+                        if let org = tokens.orgID { self.orgID = org }
+                        // Persist rotated tokens before the status request.
+                        self.onUpdated?()
+                    }
+                    self.fetchOpenCodeStatus()
+                }
+            }
+            return
+        }
+        fetchOpenCodeStatus()
+    }
+
+    private func fetchOpenCodeStatus() {
+        guard let url = URL(string: "https://opencode.ai/console/api/go/status") else { return }
+        var req = URLRequest(url: url)
+        req.setValue(authorizationHeaderValue, forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let orgID, !orgID.isEmpty {
+            req.setValue(orgID, forHTTPHeaderField: "x-org-id")
+        }
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isLoading = false
+                if error != nil { self.error = "Network error"; self.onUpdated?(); return }
+                guard let http = response as? HTTPURLResponse else {
+                    self.error = "Invalid response"; self.onUpdated?(); return
+                }
+                if http.statusCode == 401 || http.statusCode == 403 {
+                    self.error = "Session expired — sign in again"
+                } else if http.statusCode == 404 {
+                    self.error = "No Go subscription"
+                } else if http.statusCode == 200, let data {
+                    self.parseOpenCode(data)
+                } else {
+                    self.error = "HTTP \(http.statusCode)"
+                }
+                self.onUpdated?()
+            }
+        }.resume()
+    }
+
+    private func parseOpenCode(_ data: Data) {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            error = "Invalid JSON"; return
+        }
+        if let product = json["product"] as? String {
+            plan = Self.opencodePlanName(product)
+        }
+        guard let access = json["access"] as? [String: Any],
+              let meters = access["meters"] as? [String: Any] else {
+            error = "No active subscription"; return
+        }
+
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+
+        // The console reports usage in micro-cents (1e8 == $1): a rolling
+        // 5-hour window, a UTC calendar week and the paid period.
+        func meter(_ key: String) -> (pct: Int, resetsAt: Date?) {
+            guard let m = meters[key] as? [String: Any] else { return (0, nil) }
+            let used = Self.int64(m["usedMicroCents"])
+            let limit = Self.int64(m["limitMicroCents"])
+            let pct = limit > 0 ? Int((Double(used) / Double(limit) * 100).rounded()) : 0
+            return (min(max(pct, 0), 100),
+                    (m["resetsAt"] as? String).flatMap { iso.date(from: $0) })
+        }
+
+        let session = meter("fiveHour")
+        sessionPct = session.pct
+        sessionResetsAt = session.resetsAt
+
+        let weekly = meter("week")
+        weeklyPct = weekly.pct
+        weeklyResetsAt = weekly.resetsAt
+
+        let monthly = meter("month")
+        monthPct = monthly.pct
+        monthResetsAt = monthly.resetsAt
+
+        usageResetsAvailable = nil
+        toolCallsUsed = nil
+        toolCallsTotal = nil
+        toolCallsResetsAt = nil
+        hasFetched = true
+        error = nil
+    }
+
+    private static func int64(_ value: Any?) -> Int64 {
+        if let string = value as? String { return Int64(string) ?? 0 }
+        if let number = value as? NSNumber { return number.int64Value }
+        return 0
+    }
+
+    private static func opencodePlanName(_ product: String) -> String {
+        switch product {
+        case "go":       return "Go"
+        case "go-plus":  return "Go Plus"
+        case "go-teams": return "Go Teams"
+        default:         return product.replacingOccurrences(of: "-", with: " ").capitalized
+        }
+    }
+
     private var authorizationHeaderValue: String {
         let trimmed = credential.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.lowercased().hasPrefix("bearer ") {
@@ -549,6 +694,11 @@ class AccountUsage: ObservableObject, Identifiable {
 class UsageManager: ObservableObject {
     @Published var accounts: [AccountUsage] = []
     @Published var lastUpdated: Date = Date()
+
+    /// Device login lives on the manager so it survives the popover closing
+    /// while the user approves the code in a browser.
+    let openCodeLogin = OpenCodeLogin()
+    private var openCodeLoginTarget: UUID?
 
     private weak var delegate: AppDelegate?
 
@@ -574,6 +724,45 @@ class UsageManager: ObservableObject {
         accounts.append(a)
         save()
         a.fetch()
+    }
+
+    func addOpenCodeAccount(tokens: OpenCodeTokens) {
+        let a = makeAccount(id: UUID(), provider: .opencode,
+                            credential: normalizedCredential(tokens.access, for: .opencode),
+                            email: tokens.email,
+                            refreshToken: tokens.refresh,
+                            tokenExpiresAt: tokens.expiresAt,
+                            orgID: tokens.orgID)
+        accounts.append(a)
+        save()
+        a.fetch()
+    }
+
+    func updateOpenCodeTokens(id: UUID, tokens: OpenCodeTokens) {
+        guard let a = accounts.first(where: { $0.id == id }) else { return }
+        a.credential = normalizedCredential(tokens.access, for: .opencode)
+        a.refreshToken = tokens.refresh
+        a.tokenExpiresAt = tokens.expiresAt
+        a.orgID = tokens.orgID
+        if let email = tokens.email { a.email = email }
+        a.error = nil
+        save()
+        a.fetch()
+    }
+
+    /// Starts (or restarts) the device-authorization flow. Pass the account id
+    /// when re-authenticating an existing row, or nil when adding a new one.
+    func startOpenCodeLogin(replacing id: UUID?) {
+        openCodeLoginTarget = id
+        openCodeLogin.start { [weak self] result in
+            guard let self, case .success(let tokens) = result else { return }
+            if let id = self.openCodeLoginTarget {
+                self.updateOpenCodeTokens(id: id, tokens: tokens)
+            } else {
+                self.addOpenCodeAccount(tokens: tokens)
+            }
+            self.openCodeLoginTarget = nil
+        }
     }
 
     func updateCredential(id: UUID, credential: String) {
@@ -603,10 +792,14 @@ class UsageManager: ObservableObject {
     }
 
     private func makeAccount(id: UUID, provider: Provider, credential: String, email: String?,
-                             includeInStatusBar: Bool = true) -> AccountUsage {
+                             refreshToken: String? = nil, tokenExpiresAt: Date? = nil,
+                             orgID: String? = nil, includeInStatusBar: Bool = true) -> AccountUsage {
         let a = AccountUsage(id: id, provider: provider,
                              credential: normalizedCredential(credential, for: provider),
                              email: email,
+                             refreshToken: refreshToken,
+                             tokenExpiresAt: tokenExpiresAt,
+                             orgID: orgID,
                              includeInStatusBar: includeInStatusBar)
         a.onUpdated = { [weak self] in
             guard let self else { return }
@@ -637,6 +830,7 @@ class UsageManager: ObservableObject {
               let stored = try? JSONDecoder().decode([StoredAccount].self, from: data) else { return }
         accounts = stored.map {
             makeAccount(id: $0.id, provider: $0.provider, credential: $0.credential, email: $0.email,
+                        refreshToken: $0.refreshToken, tokenExpiresAt: $0.tokenExpiresAt, orgID: $0.orgID,
                         includeInStatusBar: $0.includeInStatusBar)
         }
     }
@@ -644,7 +838,8 @@ class UsageManager: ObservableObject {
     private func save() {
         let stored = accounts.map {
             StoredAccount(id: $0.id, credential: $0.credential, email: $0.email, provider: $0.provider,
-                          includeInStatusBar: $0.includeInStatusBar)
+                          includeInStatusBar: $0.includeInStatusBar,
+                          refreshToken: $0.refreshToken, tokenExpiresAt: $0.tokenExpiresAt, orgID: $0.orgID)
         }
         if let data = try? JSONEncoder().encode(stored) {
             UserDefaults.standard.set(data, forKey: "ai_usage_bar_accounts")

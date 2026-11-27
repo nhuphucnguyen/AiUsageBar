@@ -210,6 +210,33 @@ struct GLMAvatarView: View {
     }
 }
 
+struct OpenCodeAvatarView: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 9)
+                .fill(Color(hex: "E8A33D"))
+                .frame(width: 30, height: 30)
+            // Terminal prompt: ">_"
+            Canvas { ctx, size in
+                let cx = size.width / 2
+                let cy = size.height / 2
+                var chevron = Path()
+                chevron.move(to:    CGPoint(x: cx - 5.5, y: cy - 4.5))
+                chevron.addLine(to: CGPoint(x: cx - 1.5, y: cy))
+                chevron.addLine(to: CGPoint(x: cx - 5.5, y: cy + 4.5))
+                ctx.stroke(chevron, with: .color(.white),
+                           style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+                var line = Path()
+                line.move(to:    CGPoint(x: cx + 0.8, y: cy + 4.5))
+                line.addLine(to: CGPoint(x: cx + 5.8, y: cy + 4.5))
+                ctx.stroke(line, with: .color(.white),
+                           style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+            }
+            .frame(width: 30, height: 30)
+        }
+    }
+}
+
 struct ProviderAvatarView: View {
     let provider: Provider
     var body: some View {
@@ -217,6 +244,7 @@ struct ProviderAvatarView: View {
         case .claude: ClaudeAvatarView()
         case .openai: OpenAIAvatarView()
         case .glm:    GLMAvatarView()
+        case .opencode: OpenCodeAvatarView()
         }
     }
 }
@@ -490,6 +518,13 @@ struct AccountRowView: View {
                 detailCell(label: "WEEKLY RESETS AT", value: resetTimeLabel(account.weeklyResetsAt, style: .dayAndTime))
                 detailCell(label: "WEEKLY USED", value: "\(account.weeklyPct)%")
                 detailCell(label: "USAGE RESETS AVAILABLE", value: account.usageResetsAvailable.map(String.init) ?? "—")
+            } else if account.provider == .opencode {
+                detailCell(label: "5H RESETS AT", value: resetTimeLabel(account.sessionResetsAt, style: .timeOnly))
+                detailCell(label: "SESSION USED", value: "\(account.sessionPct)%")
+                detailCell(label: "WEEKLY RESETS AT", value: resetTimeLabel(account.weeklyResetsAt, style: .dayAndTime))
+                detailCell(label: "WEEKLY USED", value: "\(account.weeklyPct)%")
+                detailCell(label: "MONTHLY RESETS AT", value: resetTimeLabel(account.monthResetsAt, style: .calendarDate))
+                detailCell(label: "MONTHLY USED", value: "\(account.monthPct)%")
             } else {
                 detailCell(label: "5H RESETS AT", value: resetTimeLabel(account.sessionResetsAt, style: .timeOnly))
                 detailCell(label: "WEEKLY RESETS AT", value: resetTimeLabel(account.weeklyResetsAt, style: .dayAndTime))
@@ -549,55 +584,117 @@ struct AccountRowView: View {
 struct AccountEditorView: View {
     @Binding var text: String
     @Binding var selectedProvider: Provider
+    @ObservedObject var openCodeLogin: OpenCodeLogin
     let isUpdate: Bool
     let theme: AiTheme
     var onSave: () -> Void
+    var onOpenCodeSignIn: () -> Void
     var onCancel: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            VStack(alignment: .leading, spacing: 8) {
                 Text(isUpdate ? "Update \(selectedProvider.credentialLabel)" : "Add an account")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(theme.text)
-                Spacer()
-                // Provider picker (only shown when adding, not updating)
+                    .lineLimit(1)
+                // Provider picker (only shown when adding, not updating).
+                // Full-width row: an NSSegmentedControl keeps its intrinsic
+                // width and would otherwise overflow the card.
                 if !isUpdate {
                     Picker("", selection: $selectedProvider) {
                         Text("Claude").tag(Provider.claude)
                         Text("ChatGPT").tag(Provider.openai)
                         Text("GLM").tag(Provider.glm)
+                        Text("OpenCode").tag(Provider.opencode)
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 195)
-                    .onChange(of: selectedProvider) { _ in text = "" }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity)
+                    .onChange(of: selectedProvider) { _ in
+                        text = ""
+                        openCodeLogin.cancel()
+                    }
                 }
             }
 
-            switch selectedProvider {
-            case .claude: claudeInstructions
-            case .openai: openaiInstructions
-            case .glm:    glmInstructions
-            }
+            if selectedProvider == .opencode {
+                openCodeLoginSection
+            } else {
+                switch selectedProvider {
+                case .claude: claudeInstructions
+                case .openai: openaiInstructions
+                case .glm:    glmInstructions
+                case .opencode: EmptyView()
+                }
 
-            PasteableTextField(text: $text)
-                .frame(height: 56)
-                .cornerRadius(6)
+                PasteableTextField(text: $text)
+                    .frame(height: 56)
+                    .cornerRadius(6)
 
-            HStack(spacing: 8) {
-                Button(isUpdate ? "Update & Fetch" : "Save & Fetch") { onSave() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(providerTint)
-                    .controlSize(.small)
-                Button("Cancel") { onCancel() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                HStack(spacing: 8) {
+                    Button(isUpdate ? "Update & Fetch" : "Save & Fetch") { onSave() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(providerTint)
+                        .controlSize(.small)
+                    Button("Cancel") { onCancel() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
             }
         }
         .padding(12)
         .background(theme.cardBg)
         .clipShape(RoundedRectangle(cornerRadius: 13))
         .overlay(RoundedRectangle(cornerRadius: 13).stroke(theme.cardBorder, lineWidth: 1))
+        .onChange(of: openCodeLogin.succeeded) { succeeded in
+            if succeeded { onCancel() }
+        }
+    }
+
+    private var openCodeLoginSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("1. Click Sign in to get a code")
+                Text("2. Open the approval page and confirm")
+                Text("3. Return to AI Usage Bar")
+            }
+            .font(.system(size: 10.5))
+            .foregroundColor(theme.textFaint)
+
+            if let code = openCodeLogin.userCode {
+                HStack(spacing: 8) {
+                    Text(code)
+                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                        .foregroundColor(theme.text)
+                        .textSelection(.enabled)
+                    Button("Open page") { openCodeLogin.openVerificationPage() }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(theme.accent)
+                }
+            }
+
+            if let err = openCodeLogin.error {
+                Text(err)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(Color(hex: "DB5A48"))
+            }
+
+            HStack(spacing: 8) {
+                Button(openCodeLogin.isWaiting ? "Waiting for approval…" : "Sign in with OpenCode") {
+                    onOpenCodeSignIn()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(providerTint)
+                .controlSize(.small)
+                .disabled(openCodeLogin.isWaiting)
+
+                Button("Cancel") { onCancel() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
     }
 
     private var providerTint: Color {
@@ -605,6 +702,7 @@ struct AccountEditorView: View {
         case .claude: return Color(hex: "C96442")
         case .openai: return Color(hex: "10A37F")
         case .glm:    return Color(hex: "2F6BFF")
+        case .opencode: return Color(hex: "E8A33D")
         }
     }
 
@@ -687,6 +785,14 @@ struct UsagePopoverView: View {
         .frame(width: popoverWidth)
         .frame(maxHeight: maxHeight ?? 680)
         .background(theme.popBg)
+        .onAppear {
+            // If the popover was closed mid-login (the browser steals focus),
+            // reopen straight into the editor so the code stays visible.
+            if manager.openCodeLogin.isWaiting {
+                selectedProvider = .opencode
+                editorVisible = true
+            }
+        }
     }
 
     // MARK: Header
@@ -806,9 +912,11 @@ struct UsagePopoverView: View {
                 AccountEditorView(
                     text: $credentialText,
                     selectedProvider: $selectedProvider,
+                    openCodeLogin: manager.openCodeLogin,
                     isUpdate: editTarget != nil,
                     theme: theme,
                     onSave: saveCredential,
+                    onOpenCodeSignIn: { manager.startOpenCodeLogin(replacing: editTarget) },
                     onCancel: dismissEditor
                 )
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -833,6 +941,7 @@ struct UsagePopoverView: View {
         withAnimation { editorVisible = false }
         credentialText = ""
         editTarget = nil
+        manager.openCodeLogin.cancel()
     }
 
     private func openSettings() {
