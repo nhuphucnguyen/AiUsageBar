@@ -762,6 +762,7 @@ let popoverWidth: CGFloat = 408
 
 struct UsagePopoverView: View {
     @ObservedObject var manager: UsageManager
+    @ObservedObject var agents: AgentMonitor
     var maxHeight: CGFloat?
 
     @Environment(\.colorScheme) var colorScheme
@@ -769,15 +770,21 @@ struct UsagePopoverView: View {
     @State private var editorVisible = false
     @State private var credentialText = ""
     @State private var selectedProvider: Provider = .claude
+    @AppStorage("popover_tab") private var tab: String = "usage"
 
     private var theme: AiTheme { AiTheme(dark: colorScheme == .dark) }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                headerRow
-                accountList
-                footerSection
+                tabBar
+                if tab == "agents" {
+                    AgentsView(monitor: agents, theme: theme)
+                } else {
+                    headerRow
+                    accountList
+                    footerSection
+                }
             }
             .padding(18)
             .frame(width: popoverWidth, alignment: .leading)
@@ -793,6 +800,41 @@ struct UsagePopoverView: View {
                 editorVisible = true
             }
         }
+    }
+
+    // MARK: Tabs
+
+    private var tabBar: some View {
+        HStack(spacing: 4) {
+            tabButton("Usage", id: "usage")
+            tabButton("Agents", id: "agents", warning: agents.snapshot?.needsAttention == true)
+            Spacer()
+        }
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: 10).fill(theme.chip))
+        .padding(.bottom, 14)
+    }
+
+    private func tabButton(_ title: String, id: String, warning: Bool = false) -> some View {
+        Button(action: { tab = id }) {
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                if warning {
+                    Circle().fill(Color(hex: "D89A3C")).frame(width: 6, height: 6)
+                }
+            }
+            .foregroundColor(tab == id ? theme.text : theme.textDim)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(tab == id ? theme.cardBg : Color.clear)
+                    .shadow(color: .black.opacity(tab == id ? 0.08 : 0), radius: 1, y: 0.5)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: Header

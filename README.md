@@ -13,6 +13,7 @@ A native macOS menu bar app that sits quietly in your status bar, showing a ring
 - **Native macOS** — built with AppKit + SwiftUI, ~30 MB RAM footprint
 - **Multiple accounts** — add as many Claude or ChatGPT accounts as you need
 - **Auto-refresh** — polls every 5 minutes; manual refresh available
+- **Agents tab** — which Claude Code / OpenCode versions are on disk, which session runs which version (and whether it's older than the installed one), where it was launched from (Orca, Terminal…), the MCP servers and commands each session started with their memory, and processes left running after their agent ended. Stop a process or delete unused Claude Code versions from the popover.
 
 ## Setup
 

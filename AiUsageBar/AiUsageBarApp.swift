@@ -20,6 +20,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var statusItem: NSStatusItem!
     var popover: NSPopover!
     var usageManager: UsageManager!
+    let agentMonitor = AgentMonitor()
     var eventMonitor: Any?
     private let popoverScreenMargin: CGFloat = 12
     private var currentPopoverMaxHeight: CGFloat?
@@ -34,6 +35,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         usageManager = UsageManager(delegate: self)
+        agentMonitor.onChange = { [weak self] in
+            guard let self, self.popover?.isShown == true else { return }
+            self.syncPopoverWidth()
+        }
 
         popover = NSPopover()
         popover.behavior = .transient
@@ -46,7 +51,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func makePopoverController(maxHeight: CGFloat? = nil) -> NSHostingController<UsagePopoverView> {
-        NSHostingController(rootView: UsagePopoverView(manager: usageManager, maxHeight: maxHeight))
+        NSHostingController(rootView: UsagePopoverView(manager: usageManager, agents: agentMonitor, maxHeight: maxHeight))
     }
 
     @objc func handleClick() {
