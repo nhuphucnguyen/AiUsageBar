@@ -264,7 +264,8 @@ struct AgentsView: View {
             if isExpanded {
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(a.mcpServers) { child in
-                        childLine(icon: "server.rack", name: child.name, detail: formatAge(since: child.started),
+                        childLine(icon: "server.rack", name: child.name,
+                                  detail: child.shared ? "shared · up \(formatAge(since: child.started))" : formatAge(since: child.started),
                                   memory: child.memory, help: child.command)
                     }
                     ForEach(a.languageServers) { child in
@@ -294,7 +295,7 @@ struct AgentsView: View {
     private func childSummary(_ a: AgentProcess) -> String {
         var parts: [String] = []
         if !a.mcpServers.isEmpty {
-            let memory = formatBytes(a.mcpServers.reduce(0) { $0 + $1.memory })
+            let memory = formatBytes(a.mcpServers.filter { !$0.shared }.reduce(0) { $0 + $1.memory })
             parts.append("\(a.mcpServers.count) MCP server\(a.mcpServers.count == 1 ? "" : "s") · \(memory)")
         }
         if !a.languageServers.isEmpty {
@@ -342,9 +343,9 @@ struct AgentsView: View {
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundColor(theme.text)
                             .lineLimit(1)
-                        Text("×\(server.count)")
+                        Text(server.shared ? "shared by \(server.clients)" : "×\(server.count)")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(server.count > 2 ? warnColor : theme.textDim)
+                            .foregroundColor(!server.shared && server.count > 2 ? warnColor : theme.textDim)
                         Spacer()
                         Text(formatBytes(server.memory))
                             .font(.system(size: 10.5, weight: .medium))
@@ -353,7 +354,7 @@ struct AgentsView: View {
                     }
                     .padding(.vertical, 2)
                 }
-                Text("Each session starts its own copy of every local MCP server it has configured.")
+                Text("Each session starts its own copy of every local (stdio) MCP server it has configured; HTTP servers are shared.")
                     .font(.system(size: 10))
                     .foregroundColor(theme.textFaint)
                     .padding(.top, 4)

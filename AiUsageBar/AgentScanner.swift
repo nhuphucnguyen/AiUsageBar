@@ -46,6 +46,7 @@ struct ChildProcess: Identifiable {
     let command: String     // full command line
     let started: Date
     let memory: UInt64      // footprint of the child and everything under it
+    var shared = false      // a standalone server (e.g. HTTP MCP) the agent connects to, not its child
 }
 
 struct AgentProcess: Identifiable {
@@ -63,8 +64,9 @@ struct AgentProcess: Identifiable {
     let languageServers: [ChildProcess]   // LSP plugins (sourcekit-lsp, typescript-language-server…)
     let commands: [ChildProcess]
 
+    /// Shared servers are not the agent's own, so their memory is counted once in the snapshot.
     var totalMemory: UInt64 {
-        ownMemory + (mcpServers + languageServers + commands).reduce(0) { $0 + $1.memory }
+        ownMemory + (mcpServers + languageServers + commands).filter { !$0.shared }.reduce(0) { $0 + $1.memory }
     }
 
     var folderName: String {
@@ -106,7 +108,9 @@ struct LeftoverProcess: Identifiable {
 struct MCPSummary: Identifiable {
     var id: String { name }
     let name: String
-    let count: Int
+    let count: Int          // processes running this server
+    let clients: Int        // agents using it
+    let shared: Bool        // one standalone server used by several agents
     let memory: UInt64
 }
 
@@ -120,20 +124,33 @@ struct AgentSnapshot {
     var helpers: [AgentProcess] { agents.filter { !$0.role.isSession } }
 
     var mcpSummary: [MCPSummary] {
-        var byName: [String: (Int, UInt64)] = [:]
+        var byName: [String: (pids: Set<pid_t>, clients: Int, shared: Bool, memory: UInt64)] = [:]
         for server in agents.flatMap(\.mcpServers) {
-            let current = byName[server.name] ?? (0, 0)
-            byName[server.name] = (current.0 + 1, current.1 + server.memory)
+            var current = byName[server.name] ?? ([], 0, false, 0)
+            current.clients += 1
+            current.shared = current.shared || server.shared
+            if current.pids.insert(server.id).inserted { current.memory += server.memory }
+            byName[server.name] = current
         }
-        return byName.map { MCPSummary(name: $0.key, count: $0.value.0, memory: $0.value.1) }
-            .sorted { $0.memory > $1.memory }
+        return byName.map {
+            MCPSummary(name: $0.key, count: $0.value.pids.count, clients: $0.value.clients,
+                       shared: $0.value.shared, memory: $0.value.memory)
+        }
+        .sorted { $0.memory > $1.memory }
+    }
+
+    /// Standalone servers agents connect to, each once however many agents use it.
+    var sharedServers: [ChildProcess] {
+        var seen = Set<pid_t>()
+        return agents.flatMap(\.mcpServers).filter { $0.shared && seen.insert($0.id).inserted }
     }
 
     var totalMemory: UInt64 {
-        agents.reduce(0) { $0 + $1.totalMemory } + leftovers.reduce(0) { $0 + $1.memory }
+        agents.reduce(0) { $0 + $1.totalMemory } + sharedServers.reduce(0) { $0 + $1.memory }
+            + leftovers.reduce(0) { $0 + $1.memory }
     }
 
-    var mcpCount: Int { agents.reduce(0) { $0 + $1.mcpServers.count } }
+    var mcpCount: Int { Set(agents.flatMap(\.mcpServers).map(\.id)).count }
     var outdatedCount: Int { agents.filter(\.outdated).count }
     var deletableBuilds: [InstalledBuild] { builds.filter(\.isDeletable) }
 
@@ -196,11 +213,22 @@ enum ProcessTable {
 
     /// The process's launch arguments, argv[0] included.
     static func arguments(_ pid: pid_t) -> [String] {
+        argumentsAndEnvironment(pid).args
+    }
+
+    /// One environment variable of the process (it follows argv in KERN_PROCARGS2).
+    static func environment(_ pid: pid_t, _ name: String) -> String? {
+        argumentsAndEnvironment(pid, includeEnvironment: true).env
+            .first { $0.hasPrefix(name + "=") }
+            .map { String($0.dropFirst(name.count + 1)) }
+    }
+
+    private static func argumentsAndEnvironment(_ pid: pid_t, includeEnvironment: Bool = false) -> (args: [String], env: [String]) {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
-        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return [] }
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return ([], []) }
         var buffer = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return [] }
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return ([], []) }
 
         let argc = buffer.withUnsafeBytes { $0.load(as: Int32.self) }
         var i = MemoryLayout<Int32>.size
@@ -213,7 +241,15 @@ enum ProcessTable {
             args.append(String(decoding: buffer[start..<i], as: UTF8.self))
             i += 1
         }
-        return args
+        guard includeEnvironment else { return (args, []) }
+        var env: [String] = []
+        while i < size && buffer[i] != 0 {
+            let start = i
+            while i < size && buffer[i] != 0 { i += 1 }
+            env.append(String(decoding: buffer[start..<i], as: UTF8.self))
+            i += 1
+        }
+        return (args, env)
     }
 
     static func cwd(_ pid: pid_t) -> String {
@@ -234,6 +270,51 @@ enum ProcessTable {
             }
         }
         return result == 0 ? usage.ri_phys_footprint : 0
+    }
+
+    struct TCPSockets {
+        var listening: Set<Int> = []        // local ports listened on (loopback or any address)
+        var loopbackPeers: Set<Int> = []    // remote ports of established connections to this Mac
+    }
+
+    /// The process's TCP sockets, read through PROC_PIDFDSOCKETINFO (what lsof uses).
+    static func tcpSockets(_ pid: pid_t) -> TCPSockets {
+        var result = TCPSockets()
+        let bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard bytes > 0 else { return result }
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(bytes) / stride + 16)
+        let filled = fds.withUnsafeMutableBytes { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count)) }
+        guard filled > 0 else { return result }
+
+        for fd in fds.prefix(Int(filled) / stride) where fd.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) {
+            var info = socket_fdinfo()
+            let size = Int32(MemoryLayout<socket_fdinfo>.stride)
+            guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &info, size) == size,
+                  info.psi.soi_kind == Int32(SOCKINFO_TCP) else { continue }
+            let tcp = info.psi.soi_proto.pri_tcp
+            let ini = tcp.tcpsi_ini
+            func port(_ raw: Int32) -> Int { Int(UInt16(bigEndian: UInt16(truncatingIfNeeded: raw))) }
+            switch tcp.tcpsi_state {
+            case Int32(TSI_S_LISTEN):
+                result.listening.insert(port(ini.insi_lport))
+            case Int32(TSI_S_ESTABLISHED):
+                if isLoopback(ini.insi_faddr, vflag: ini.insi_vflag) { result.loopbackPeers.insert(port(ini.insi_fport)) }
+            default:
+                break
+            }
+        }
+        return result
+    }
+
+    private static func isLoopback<Address>(_ address: Address, vflag: UInt8) -> Bool {
+        var a = address
+        return withUnsafeBytes(of: &a) { raw -> Bool in
+            // The union is either in4in6_addr (12 bytes of padding, then IPv4) or an in6_addr.
+            if vflag & UInt8(INI_IPV4) != 0 { return raw[12] == 127 }
+            return raw.prefix(15).allSatisfy { $0 == 0 } && raw[15] == 1             // ::1
+                || (raw[10] == 0xff && raw[11] == 0xff && raw[12] == 127)            // ::ffff:127.x
+        }
     }
 }
 
@@ -281,6 +362,17 @@ enum AgentScanner {
         }
 
         let currentClaude = URL(fileURLWithPath: claudeLauncher).resolvingSymlinksInPath().path
+
+        // Local servers agents reach over TCP (HTTP / SSE MCP servers such as dbhub run
+        // on their own, started by launchd, so they are no agent's child).
+        var tcp: [pid_t: ProcessTable.TCPSockets] = [:]
+        var listenerOf: [Int: pid_t] = [:]
+        for entry in entries.values {
+            let sockets = ProcessTable.tcpSockets(entry.pid)
+            guard !sockets.listening.isEmpty || !sockets.loopbackPeers.isEmpty else { continue }
+            tcp[entry.pid] = sockets
+            for port in sockets.listening { listenerOf[port] = entry.pid }
+        }
 
         // 1. Agent processes
         func tool(of entry: ProcessTable.Entry) -> AgentTool? {
@@ -349,6 +441,28 @@ enum AgentScanner {
                 }
             }
 
+            // Standalone (HTTP / SSE) servers on this Mac: the ones in the agent's MCP
+            // config, plus any it is connected to right now. Configured ones count even
+            // between calls, when the agent has closed its idle connections. Apps (Orca,
+            // editors' IDE integration) also listen on loopback for agents but aren't
+            // MCP servers.
+            let cwd = ProcessTable.cwd(entry.pid)
+            let configured = localMCPServers(tool: tool, pid: entry.pid, cwd: cwd)
+            let ports = Set(configured.keys).union(tcp[entry.pid]?.loopbackPeers ?? [])
+            let ownChildren = Set(children[entry.pid] ?? [])
+            var connected = Set<pid_t>()
+            for port in ports.sorted() {
+                guard let server = listenerOf[port], server != entry.pid, !agentPIDs.contains(server),
+                      !ownChildren.contains(server), let s = entries[server], !s.path.contains(".app/"),
+                      connected.insert(server).inserted else { continue }
+                let sargs = args(server)
+                var child = ChildProcess(id: server, name: configured[port] ?? serverName(path: s.path, args: sargs),
+                                         command: sargs.joined(separator: " "), started: s.started,
+                                         memory: memory(server))
+                child.shared = true
+                mcp.append(child)
+            }
+
             var ownMemory = ProcessTable.footprint(entry.pid)
             if let host = hostOf[entry.pid] { ownMemory += ProcessTable.footprint(host) }
 
@@ -360,7 +474,7 @@ enum AgentScanner {
                 executable: entry.path,
                 outdated: isOutdated(tool: tool, entry: entry, currentClaude: currentClaude),
                 launcher: hostOf[entry.pid] != nil ? "Claude daemon" : launcher(of: entry.pid, entries: allEntries),
-                cwd: ProcessTable.cwd(entry.pid),
+                cwd: cwd,
                 started: entry.started,
                 ownMemory: ownMemory,
                 mcpServers: mcp.sorted { $0.memory > $1.memory },
@@ -369,8 +483,10 @@ enum AgentScanner {
         }
 
         // 2. Processes that outlived their agent (now owned by launchd)
+        // A launcher an agent is still connected to is in use, not left behind.
+        let inUse = Set(agents.flatMap(\.mcpServers).filter(\.shared).map(\.id))
         var leftovers: [LeftoverProcess] = []
-        for entry in entries.values where entry.ppid == 1 && !agentPIDs.contains(entry.pid) {
+        for entry in entries.values where entry.ppid == 1 && !agentPIDs.contains(entry.pid) && !inUse.contains(entry.pid) {
             let argv = args(entry.pid)
             let commandLine = argv.joined(separator: " ")
             let kind: LeftoverKind
@@ -497,6 +613,64 @@ enum AgentScanner {
 
     private static func modificationDate(_ path: String) -> Date? {
         (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+    }
+
+    // MARK: MCP config
+
+    private static var configCache: [String: (modified: Date, json: [String: Any])] = [:]
+
+    private static func readJSON(_ path: String) -> [String: Any]? {
+        guard let modified = modificationDate(path) else { return nil }
+        cacheLock.lock()
+        if let cached = configCache[path], cached.modified == modified { cacheLock.unlock(); return cached.json }
+        cacheLock.unlock()
+        guard let data = FileManager.default.contents(atPath: path),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        cacheLock.lock()
+        configCache[path] = (modified, json)
+        cacheLock.unlock()
+        return json
+    }
+
+    /// Port on this Mac → server name, for the HTTP / SSE MCP servers in the agent's config.
+    static func localMCPServers(tool: AgentTool, pid: pid_t, cwd: String) -> [Int: String] {
+        var tables: [[String: Any]] = []
+        switch tool {
+        case .claude:
+            // User scope and local (per-project) scope live in .claude.json, project scope in .mcp.json.
+            let configDir = ProcessTable.environment(pid, "CLAUDE_CONFIG_DIR")
+            let file = configDir.map { $0 + "/.claude.json" } ?? home + "/.claude.json"
+            if let json = readJSON(file) {
+                if let servers = json["mcpServers"] as? [String: Any] { tables.append(servers) }
+                if !cwd.isEmpty, let projects = json["projects"] as? [String: Any],
+                   let project = projects[cwd] as? [String: Any],
+                   let servers = project["mcpServers"] as? [String: Any] { tables.append(servers) }
+            }
+            if !cwd.isEmpty, let servers = readJSON(cwd + "/.mcp.json")?["mcpServers"] as? [String: Any] {
+                tables.append(servers)
+            }
+        case .opencode:
+            let configDir = ProcessTable.environment(pid, "XDG_CONFIG_HOME") ?? home + "/.config"
+            var files = [configDir + "/opencode/opencode.json", configDir + "/opencode/opencode.jsonc"]
+            if !cwd.isEmpty { files += [cwd + "/opencode.json", cwd + "/opencode.jsonc"] }
+            for file in files {
+                guard let mcp = readJSON(file)?["mcp"] as? [String: Any] else { continue }
+                tables.append(mcp)
+                if let nested = mcp["servers"] as? [String: Any] { tables.append(nested) }
+            }
+        }
+
+        var result: [Int: String] = [:]
+        for table in tables {
+            for (name, value) in table {
+                guard let server = value as? [String: Any], let raw = server["url"] as? String,
+                      let url = URL(string: raw), let host = url.host?.lowercased(),
+                      ["127.0.0.1", "localhost", "::1", "[::1]", "0.0.0.0"].contains(host) else { continue }
+                let port = url.port ?? (url.scheme == "https" ? 443 : 80)
+                result[port] = name
+            }
+        }
+        return result
     }
 
     // MARK: Naming
