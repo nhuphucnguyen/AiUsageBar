@@ -13,7 +13,18 @@ DERIVED_DATA="$BUILD_DIR/DerivedData"
 DMG_ROOT="$BUILD_DIR/dmgroot"
 DIST_DIR="$ROOT_DIR/dist"
 
-export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode-beta.app/Contents/Developer}"
+if [[ -z "${DEVELOPER_DIR:-}" ]]; then
+  if [[ -d "/Applications/Xcode.app/Contents/Developer" ]]; then
+    DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+  elif [[ -d "/Applications/Xcode-beta.app/Contents/Developer" ]]; then
+    DEVELOPER_DIR="/Applications/Xcode-beta.app/Contents/Developer"
+  else
+    echo "error: no Xcode found in /Applications (looked for Xcode.app and Xcode-beta.app)" >&2
+    echo "       install Xcode or set DEVELOPER_DIR explicitly" >&2
+    exit 1
+  fi
+fi
+export DEVELOPER_DIR
 
 cd "$ROOT_DIR"
 
