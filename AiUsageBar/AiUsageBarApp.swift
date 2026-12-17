@@ -378,20 +378,28 @@ class AccountUsage: ObservableObject, Identifiable {
         }.resume()
     }
 
+    /// Parses an ISO-8601 timestamp with or without fractional seconds.
+    static func parseISO8601(_ string: String) -> Date? {
+        let withFraction = ISO8601DateFormatter()
+        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = withFraction.date(from: string) { return date }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: string)
+    }
+
     private func parseClaude(_ data: Data) {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             error = "Invalid JSON"; return
         }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
 
         if let fiveHour = json["five_hour"] as? [String: Any] {
             sessionPct = Int((fiveHour["utilization"] as? Double) ?? 0)
-            sessionResetsAt = (fiveHour["resets_at"] as? String).flatMap { iso.date(from: $0) }
+            sessionResetsAt = (fiveHour["resets_at"] as? String).flatMap { Self.parseISO8601($0) }
         }
         if let sevenDay = json["seven_day"] as? [String: Any] {
             weeklyPct = Int((sevenDay["utilization"] as? Double) ?? 0)
-            weeklyResetsAt = (sevenDay["resets_at"] as? String).flatMap { iso.date(from: $0) }
+            weeklyResetsAt = (sevenDay["resets_at"] as? String).flatMap { Self.parseISO8601($0) }
         }
         hasFetched = true
         error = nil
@@ -638,9 +646,6 @@ class AccountUsage: ObservableObject, Identifiable {
             error = "No active subscription"; return
         }
 
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-
         // The console reports usage in micro-cents (1e8 == $1): a rolling
         // 5-hour window, a UTC calendar week and the paid period.
         func meter(_ key: String) -> (pct: Int, resetsAt: Date?) {
@@ -649,7 +654,7 @@ class AccountUsage: ObservableObject, Identifiable {
             let limit = Self.int64(m["limitMicroCents"])
             let pct = limit > 0 ? Int((Double(used) / Double(limit) * 100).rounded()) : 0
             return (min(max(pct, 0), 100),
-                    (m["resetsAt"] as? String).flatMap { iso.date(from: $0) })
+                    (m["resetsAt"] as? String).flatMap { Self.parseISO8601($0) })
         }
 
         let session = meter("fiveHour")
