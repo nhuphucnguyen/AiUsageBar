@@ -430,7 +430,6 @@ struct AgentsView: View {
                 Spacer()
                 Button(action: { monitor.refresh() }) {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 13, weight: .semibold))
                         .rotationEffect(.degrees(monitor.isScanning ? 180 : 0))
                         .animation(.easeInOut(duration: 0.4), value: monitor.isScanning)
                 }

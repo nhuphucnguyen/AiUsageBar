@@ -333,21 +333,33 @@ struct ChipButtonStyle: ButtonStyle {
     }
 }
 
+/// Borderless toolbar icon: no chrome at rest, a soft fill on hover / press.
 struct IconChipButtonStyle: ButtonStyle {
     let theme: AiTheme
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundColor(configuration.isPressed ? theme.text : theme.textDim)
-            .frame(width: 34, height: 34)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(configuration.isPressed ? theme.chipHover : theme.chip)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(theme.cardBorder, lineWidth: 1)
-                    )
-            )
+        IconChipBody(configuration: configuration, theme: theme)
+    }
+
+    private struct IconChipBody: View {
+        let configuration: Configuration
+        let theme: AiTheme
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(hovering || configuration.isPressed ? theme.text : theme.textDim)
+                .frame(width: 26, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(configuration.isPressed ? theme.chipHover
+                              : hovering ? theme.chip : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 7))
+                .onHover { hovering = $0 }
+                .animation(.easeOut(duration: 0.12), value: hovering)
+        }
     }
 }
 
@@ -788,7 +800,8 @@ struct UsagePopoverView: View {
                     footerSection
                 }
             }
-            .padding(18)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
             .frame(width: popoverWidth, alignment: .leading)
         }
         .frame(width: popoverWidth)
@@ -807,19 +820,23 @@ struct UsagePopoverView: View {
     // MARK: Tabs
 
     private var tabBar: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 4) {
+        HStack(spacing: 2) {
+            HStack(spacing: 2) {
                 tabButton("Usage", id: "usage")
                 tabButton("Agents", id: "agents", warning: agents.snapshot?.needsAttention == true)
             }
-            .padding(3)
-            .background(RoundedRectangle(cornerRadius: 10).fill(theme.chip))
+            .padding(2)
+            .background(RoundedRectangle(cornerRadius: 8).fill(theme.chip))
 
             Spacer()
 
             Button(action: { manager.fetchAll() }) {
                 Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 13, weight: .semibold))
+                    .rotationEffect(.degrees(isRefreshing ? 360 : 0))
+                    .animation(isRefreshing
+                               ? .linear(duration: 0.9).repeatForever(autoreverses: false)
+                               : .default,
+                               value: isRefreshing)
             }
             .buttonStyle(IconChipButtonStyle(theme: theme))
             .help("Refresh all accounts")
@@ -833,39 +850,39 @@ struct UsagePopoverView: View {
                 withAnimation { editorVisible.toggle() }
             }) {
                 Image(systemName: "plus")
-                    .font(.system(size: 13, weight: .semibold))
             }
             .buttonStyle(IconChipButtonStyle(theme: theme))
             .help("Add account")
             .accessibilityLabel("Add account")
 
             Button(action: openSettings) {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 13))
+                Image(systemName: "gearshape")
             }
             .buttonStyle(IconChipButtonStyle(theme: theme))
             .help("Open System Settings")
             .accessibilityLabel("Open System Settings")
         }
-        .padding(.bottom, 14)
+        .padding(.bottom, 12)
     }
+
+    private var isRefreshing: Bool { manager.accounts.contains { $0.isLoading } }
 
     private func tabButton(_ title: String, id: String, warning: Bool = false) -> some View {
         Button(action: { tab = id }) {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Text(title)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11.5, weight: tab == id ? .semibold : .medium))
                 if warning {
-                    Circle().fill(Color(hex: "D89A3C")).frame(width: 6, height: 6)
+                    Circle().fill(Color(hex: "D89A3C")).frame(width: 5, height: 5)
                 }
             }
             .foregroundColor(tab == id ? theme.text : theme.textDim)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 11)
+            .frame(height: 22)
             .background(
-                RoundedRectangle(cornerRadius: 8)
+                RoundedRectangle(cornerRadius: 6)
                     .fill(tab == id ? theme.cardBg : Color.clear)
-                    .shadow(color: .black.opacity(tab == id ? 0.08 : 0), radius: 1, y: 0.5)
+                    .shadow(color: .black.opacity(tab == id ? 0.10 : 0), radius: 1.5, y: 0.5)
             )
             .contentShape(Rectangle())
         }
@@ -876,9 +893,9 @@ struct UsagePopoverView: View {
 
     private var headerRow: some View {
         HStack(alignment: .center, spacing: 10) {
-            Text("AI Usage")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundColor(theme.text)
+            Text("Updated \(relativeTime(manager.lastUpdated))")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(theme.textFaint)
             Spacer()
             HStack(spacing: 10) {
                 Text("5H")
@@ -946,13 +963,6 @@ struct UsagePopoverView: View {
                 .fill(theme.divider)
                 .frame(height: 1)
                 .padding(.top, 4)
-
-            HStack {
-                Text("Updated \(relativeTime(manager.lastUpdated))")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(theme.textFaint)
-                Spacer()
-            }
 
             if editorVisible {
                 AccountEditorView(
