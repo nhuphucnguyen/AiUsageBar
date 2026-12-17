@@ -520,7 +520,7 @@ enum AgentScanner {
     private static func version(tool: AgentTool, entry: ProcessTable.Entry) -> String {
         switch tool {
         case .claude:
-            return entry.path.hasPrefix(claudeVersionsDir + "/") ? entry.name : "?"
+            return claudeVersionName(forPath: entry.path) ?? "?"
         case .opencode:
             if entry.name == "opencode-pty" {
                 // …/opencode-pty/0.6.0-<hash>/opencode-pty
@@ -555,13 +555,41 @@ enum AgentScanner {
             return fm.fileExists(atPath: path, isDirectory: &isDirectory) && !isDirectory.boolValue
         }.map { name in
             let path = claudeVersionsDir + "/" + name
+            // Newer installs make the version an alias into `bundles/`; the running
+            // process reports the resolved bundle binary as its path.
+            let target = resolvedPath(path)
             return InstalledBuild(
-                tool: .claude, version: name, path: path, bytes: fileSize(path),
-                isCurrent: path == current,
-                runningCount: agents.filter { $0.executable == path }.count,
+                tool: .claude, version: name, path: path, bytes: fileSize(target),
+                isCurrent: target == current,
+                runningCount: agents.filter { $0.executable == path || $0.executable == target }.count,
                 olderRunningCount: 0)
         }
         .sorted { $0.version.compare($1.version, options: .numeric) == .orderedDescending }
+    }
+
+    /// The version number for a Claude process path, whether it points at the bare
+    /// version binary or into the unfolded `bundles/<version>@<hash>/claude.app`.
+    private static func claudeVersionName(forPath path: String) -> String? {
+        guard path.hasPrefix(claudeVersionsDir + "/") else { return nil }
+        let relative = path.dropFirst(claudeVersionsDir.count + 1)
+        let parts = relative.split(separator: "/", maxSplits: 2, omittingEmptySubsequences: false)
+        if parts.first == "bundles", parts.count >= 2 {
+            return parts[1].split(separator: "@", maxSplits: 1).first.map(String.init)
+        }
+        return parts.first.map(String.init)
+    }
+
+    private static func resolvedPath(_ path: String) -> String {
+        URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+    }
+
+    /// The `bundles/<version>@<hash>` directory backing a resolved Claude binary path.
+    static func claudeBundleRoot(forResolvedPath path: String) -> String? {
+        let bundlesDir = claudeVersionsDir + "/bundles/"
+        guard path.hasPrefix(bundlesDir) else { return nil }
+        let relative = path.dropFirst(bundlesDir.count)
+        guard let folder = relative.split(separator: "/").first else { return nil }
+        return bundlesDir + folder
     }
 
     private static func openCodeBuilds(agents: [AgentProcess]) -> [InstalledBuild] {
@@ -615,7 +643,8 @@ enum AgentScanner {
     }
 
     private static func fileSize(_ path: String) -> UInt64 {
-        ((try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.uint64Value ?? 0
+        // Version entries can be symlinks into `bundles/`; measure the target, not the link.
+        ((try? FileManager.default.attributesOfItem(atPath: resolvedPath(path)))?[.size] as? NSNumber)?.uint64Value ?? 0
     }
 
     private static func modificationDate(_ path: String) -> Date? {
@@ -804,10 +833,28 @@ final class AgentMonitor: ObservableObject {
         queue.async { [weak self] in
             let fresh = AgentScanner.scan()
             var failures: [String] = []
+            let fm = FileManager.default
             for build in fresh.deletableBuilds
             where build.path.hasPrefix(AgentScanner.claudeVersionsDir + "/") {
-                do { try FileManager.default.removeItem(atPath: build.path) }
-                catch { failures.append(build.version) }
+                let target = URL(fileURLWithPath: build.path).resolvingSymlinksInPath().path
+                var bundleRoot = AgentScanner.claudeBundleRoot(forResolvedPath: target)
+                do {
+                    try fm.removeItem(atPath: build.path)
+                } catch {
+                    failures.append(build.version)
+                    continue
+                }
+                if let root = bundleRoot {
+                    // Keep the bundle if another version entry still points into it.
+                    let stillReferenced = ((try? fm.contentsOfDirectory(atPath: AgentScanner.claudeVersionsDir)) ?? [])
+                        .filter { !$0.hasPrefix(".") && $0 != build.version }
+                        .contains { name in
+                            URL(fileURLWithPath: AgentScanner.claudeVersionsDir + "/" + name)
+                                .resolvingSymlinksInPath().path.hasPrefix(root + "/")
+                        }
+                    if stillReferenced { bundleRoot = nil }
+                    if let root = bundleRoot { try? fm.removeItem(atPath: root) }
+                }
             }
             DispatchQueue.main.async {
                 self?.lastError = failures.isEmpty ? nil : "Couldn't delete \(failures.joined(separator: ", "))"
