@@ -55,29 +55,29 @@ struct RingView: View {
         let fraction = Double(remainPct) / 100.0
         ZStack {
             Circle()
-                .stroke(theme.track, lineWidth: 5)
+                .stroke(theme.track, lineWidth: 3)
             if fraction > 0 {
                 Circle()
                     .trim(from: 0, to: fraction)
                     .stroke(usageColor(pct: usedPct),
-                            style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                            style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
-            VStack(spacing: 2) {
+            VStack(spacing: 1) {
                 Text("\(remainPct)%")
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.system(size: 9.5, weight: .bold))
                     .monospacedDigit()
                     .foregroundColor(theme.text)
                     .lineLimit(1)
                 Text(timeLabel)
-                    .font(.system(size: 8, weight: .semibold))
+                    .font(.system(size: 6.5, weight: .semibold))
                     .monospacedDigit()
                     .foregroundColor(theme.textFaint)
                     .lineLimit(1)
                     .fixedSize()
             }
         }
-        .frame(width: 60, height: 60)
+        .frame(width: 36, height: 36)
     }
 
     private var timeLabel: String {
@@ -100,9 +100,9 @@ private struct RingPlaceholder: View {
     let theme: AiTheme
     var body: some View {
         ZStack {
-            Circle().stroke(theme.track, lineWidth: 5)
+            Circle().stroke(theme.track, lineWidth: 3)
         }
-        .frame(width: 60, height: 60)
+        .frame(width: 36, height: 36)
     }
 }
 
@@ -112,18 +112,18 @@ private struct ResetCountView: View {
 
     var body: some View {
         ZStack {
-            Circle().stroke(theme.track, lineWidth: 5)
-            VStack(spacing: 1) {
+            Circle().stroke(theme.track, lineWidth: 3)
+            VStack(spacing: 0.5) {
                 Text(count.map(String.init) ?? "–")
-                    .font(.system(size: 15, weight: .bold))
+                    .font(.system(size: 10.5, weight: .bold))
                     .monospacedDigit()
                     .foregroundColor(theme.text)
                 Text("RESETS")
-                    .font(.system(size: 7.5, weight: .semibold))
+                    .font(.system(size: 5.5, weight: .semibold))
                     .foregroundColor(theme.textFaint)
             }
         }
-        .frame(width: 60, height: 60)
+        .frame(width: 36, height: 36)
         .accessibilityLabel("Usage resets available")
         .accessibilityValue(count.map(String.init) ?? "Unavailable")
     }
@@ -365,42 +365,44 @@ struct AccountRowView: View {
     var body: some View {
         VStack(spacing: 0) {
             // Main row
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 ProviderAvatarView(provider: account.provider)
+                    .scaleEffect(0.73)
+                    .frame(width: 22, height: 22)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
                         Text(account.displayName)
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 11.5, weight: .semibold))
                             .foregroundColor(theme.text)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         if !account.includeInStatusBar {
                             Image(systemName: "eye.slash")
-                                .font(.system(size: 9.5, weight: .semibold))
+                                .font(.system(size: 8.5, weight: .semibold))
                                 .foregroundColor(theme.textFaint)
                                 .help("Not counted in the menu bar")
                         }
                     }
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         Text(providerSubtitle)
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(.system(size: 9.5, weight: .medium))
                             .foregroundColor(theme.textFaint)
                         if account.isLoading {
                             ProgressView()
                                 .controlSize(.mini)
-                                .scaleEffect(0.7)
+                                .scaleEffect(0.6)
                         }
                         if let err = account.error {
                             Text("· \(err)")
-                                .font(.system(size: 10.5, weight: .medium))
+                                .font(.system(size: 9.5, weight: .medium))
                                 .foregroundColor(Color(hex: "DB5A48"))
                                 .lineLimit(1)
                         }
                         if needsCredentialUpdate {
                             Button("Update") { onEditCredential() }
                                 .buttonStyle(.borderless)
-                                .font(.system(size: 10.5, weight: .semibold))
+                                .font(.system(size: 9.5, weight: .semibold))
                                 .foregroundColor(theme.accent)
                         }
                     }
@@ -429,19 +431,19 @@ struct AccountRowView: View {
                     withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
                 }) {
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(theme.textFaint)
                         .rotationEffect(.degrees(expanded ? 180 : 0))
                         .animation(.easeInOut(duration: 0.22), value: expanded)
                 }
                 .buttonStyle(.borderless)
-                .frame(width: 18)
+                .frame(width: 16)
             }
 
             // Expanded detail card
             if expanded && account.hasFetched {
                 detailCard
-                    .padding(.top, 13)
+                    .padding(.top, 8)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
@@ -476,14 +478,14 @@ struct AccountRowView: View {
             menuItems
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundColor(theme.textDim)
-                .frame(width: 30, height: 30)
+                .frame(width: 24, height: 24)
                 .background(
-                    RoundedRectangle(cornerRadius: 8)
+                    RoundedRectangle(cornerRadius: 6.5)
                         .fill(theme.chip)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 8)
+                            RoundedRectangle(cornerRadius: 6.5)
                                 .stroke(theme.cardBorder, lineWidth: 1)
                         )
                 )
@@ -805,13 +807,46 @@ struct UsagePopoverView: View {
     // MARK: Tabs
 
     private var tabBar: some View {
-        HStack(spacing: 4) {
-            tabButton("Usage", id: "usage")
-            tabButton("Agents", id: "agents", warning: agents.snapshot?.needsAttention == true)
+        HStack(spacing: 8) {
+            HStack(spacing: 4) {
+                tabButton("Usage", id: "usage")
+                tabButton("Agents", id: "agents", warning: agents.snapshot?.needsAttention == true)
+            }
+            .padding(3)
+            .background(RoundedRectangle(cornerRadius: 10).fill(theme.chip))
+
             Spacer()
+
+            Button(action: { manager.fetchAll() }) {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 13, weight: .semibold))
+            }
+            .buttonStyle(IconChipButtonStyle(theme: theme))
+            .help("Refresh all accounts")
+            .accessibilityLabel("Refresh all accounts")
+
+            Button(action: {
+                editTarget = nil
+                credentialText = ""
+                selectedProvider = .claude
+                tab = "usage"
+                withAnimation { editorVisible.toggle() }
+            }) {
+                Image(systemName: "plus")
+                    .font(.system(size: 13, weight: .semibold))
+            }
+            .buttonStyle(IconChipButtonStyle(theme: theme))
+            .help("Add account")
+            .accessibilityLabel("Add account")
+
+            Button(action: openSettings) {
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 13))
+            }
+            .buttonStyle(IconChipButtonStyle(theme: theme))
+            .help("Open System Settings")
+            .accessibilityLabel("Open System Settings")
         }
-        .padding(3)
-        .background(RoundedRectangle(cornerRadius: 10).fill(theme.chip))
         .padding(.bottom, 14)
     }
 
@@ -840,23 +875,23 @@ struct UsagePopoverView: View {
     // MARK: Header
 
     private var headerRow: some View {
-        HStack(alignment: .center) {
+        HStack(alignment: .center, spacing: 10) {
             Text("AI Usage")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(theme.text)
             Spacer()
-            HStack(spacing: 14) {
+            HStack(spacing: 10) {
                 Text("5H")
-                    .font(.system(size: 8.5, weight: .bold))
+                    .font(.system(size: 8, weight: .bold))
                     .tracking(0.85)
                     .foregroundColor(theme.textFaint)
-                    .frame(width: 60, alignment: .center)
+                    .frame(width: 36, alignment: .center)
                 Text("WEEK")
-                    .font(.system(size: 8.5, weight: .bold))
+                    .font(.system(size: 8, weight: .bold))
                     .tracking(0.85)
                     .foregroundColor(theme.textFaint)
-                    .frame(width: 60, alignment: .center)
-                Spacer().frame(width: 72)
+                    .frame(width: 36, alignment: .center)
+                Spacer().frame(width: 50)
             }
         }
         .padding(.bottom, 6)
@@ -884,7 +919,7 @@ struct UsagePopoverView: View {
                         editorVisible = true
                     }
                 )
-                .padding(.vertical, 13)
+                .padding(.vertical, 4)
             }
         }
     }
@@ -917,37 +952,6 @@ struct UsagePopoverView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundColor(theme.textFaint)
                 Spacer()
-            }
-
-            HStack(spacing: 8) {
-                Button(action: {
-                    editTarget = nil
-                    credentialText = ""
-                    selectedProvider = .claude
-                    withAnimation { editorVisible.toggle() }
-                }) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("Add account")
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                }
-                .buttonStyle(ChipButtonStyle(theme: theme))
-
-                Spacer()
-
-                Button(action: { manager.fetchAll() }) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                .buttonStyle(IconChipButtonStyle(theme: theme))
-
-                Button(action: openSettings) {
-                    Image(systemName: "gearshape.fill")
-                        .font(.system(size: 13))
-                }
-                .buttonStyle(IconChipButtonStyle(theme: theme))
             }
 
             if editorVisible {
