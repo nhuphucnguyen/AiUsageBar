@@ -546,7 +546,14 @@ enum AgentScanner {
     private static func claudeBuilds(agents: [AgentProcess], current: String) -> [InstalledBuild] {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: claudeVersionsDir) else { return [] }
-        return names.filter { !$0.hasPrefix(".") }.map { name in
+        return names.filter { name in
+            // Only the version binaries are versions; `bundles/` holds the unfolded
+            // app bundle of a running version (and .unlinked-* markers).
+            guard !name.hasPrefix(".") else { return false }
+            var isDirectory: ObjCBool = false
+            let path = claudeVersionsDir + "/" + name
+            return fm.fileExists(atPath: path, isDirectory: &isDirectory) && !isDirectory.boolValue
+        }.map { name in
             let path = claudeVersionsDir + "/" + name
             return InstalledBuild(
                 tool: .claude, version: name, path: path, bytes: fileSize(path),
